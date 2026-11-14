@@ -242,6 +242,7 @@ import { SidebarPointerSensor } from "./Sidebar.pointer";
 // fork: Ctrl+Tab recent thread switcher
 import {
   useRecentSwitcherRevealKey,
+  useRecentThreadsStore,
   withRecentSwitcherReveal,
 } from "../fork/recentThreads/recentThreadsStore";
 import { createSidebarListMotion } from "./Sidebar.motion";
@@ -3269,7 +3270,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadByKey,
   ]);
 
-  const showJumpHints = useThreadJumpHintsVisible(keybindings, routeThreadRef);
+  const jumpHintsVisible = useThreadJumpHintsVisible(keybindings, routeThreadRef);
+  // fork: the Ctrl+Tab switcher's numbers take the jump hints' place while it is open
+  const recentSwitcherOpen = useRecentThreadsStore(
+    (state) => jumpHintsVisible && state.switcher.phase === "open",
+  );
+  const showJumpHints = jumpHintsVisible && !recentSwitcherOpen;
   const draftJumpLabelById = showJumpHints
     ? new Map(
         listedDraftIds.flatMap((id) => {

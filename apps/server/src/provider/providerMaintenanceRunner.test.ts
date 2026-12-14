@@ -486,6 +486,67 @@ describe("providerMaintenanceRunner", () => {
     ),
   );
 
+  // fork: OpenCode prints a retry hint and a failure footer after the cause.
+  it.effect.each([
+    {
+      name: "OpenCode HTTP detail before retry hint",
+      stdout: [
+        "┌  Upgrade",
+        "│",
+        "●  Using method: curl",
+        "│",
+        "■  Could not check for OpenCode updates",
+        "│",
+        "│  The update service returned HTTP 403.",
+        "│  Retry    Try again in a few minutes.",
+        "│",
+        "└  Failed",
+      ].join("\n"),
+      stderr: "",
+      message: "Update command exited with code 1: The update service returned HTTP 403.",
+    },
+    {
+      name: "colored error title without further detail",
+      stdout: "",
+      stderr: "\x1b[31m■  Could not unpack update\x1b[0m\r\n│  Retry    Try again.\r\n└  Failed",
+      message: "Update command exited with code 1: Could not unpack update",
+    },
+    {
+      name: "only decoration",
+      stdout: "┌  Upgrade\n│\n●  Using method: curl\n│\n└  Failed\n",
+      stderr: "",
+      message: "Update command exited with code 1.",
+    },
+    {
+      name: "credentials in an error followed by a hint",
+      stdout: "└  Failed",
+      stderr:
+        "Error: Request to https://user:s3cr3t@example.com/update?token=tok123 failed\nTry again later.",
+      message:
+        "Update command exited with code 1: Error: Request to https://example.com/update failed",
+    },
+  ])("failure summary: $name", ({ stdout, stderr, message }) =>
+    Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseOpenCodeProvider);
+      const updater = yield* makeTestRunner(registry);
+
+      const result = yield* updater.updateProvider(OPENCODE_DRIVER);
+
+      const state = result.providers[0]?.updateState;
+      assert.strictEqual(state?.status, "failed");
+      assert.strictEqual(state?.message, message);
+      assert.notMatch(state?.output ?? "", /s3cr3t|tok123/);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerNonWindowsPlatform,
+          layerLatestVersionHttpClient("1.0.0"),
+          layerMockSpawner(() => ({ stdout, stderr, code: 1 })),
+        ),
+      ),
+    ),
+  );
+
   it.effect(
     "marks successful commands as unchanged when the refreshed provider is still outdated",
     () =>

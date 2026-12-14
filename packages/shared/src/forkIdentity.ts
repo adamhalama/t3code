@@ -4,6 +4,7 @@
  * scheme stays upstream's: hosted Clerk and Codex sign-in only return to it (see fork/README.md).
  * @module forkIdentity
  */
+import type { ServerSelfUpdateCapability } from "@t3tools/contracts";
 
 /** Installer and executable name (`T3 Code (Fork).exe`, Start menu entry, uninstall entry). */
 export const FORK_PRODUCT_NAME = "T3 Code (Fork)";
@@ -77,4 +78,12 @@ export function isForkVersion(version: string): boolean {
  */
 export function forkUpstreamVersion(version: string): string {
   return parseForkVersion(version)?.upstream ?? version;
+}
+
+/** Desktop-managed hosts use their own app's feed. CLI hosts install upstream releases. */
+export function forkServerUpdateVersion(
+  targetVersion: string,
+  selfUpdate: ServerSelfUpdateCapability | null,
+): string {
+  return selfUpdate === "desktop-managed" ? targetVersion : forkUpstreamVersion(targetVersion);
 }

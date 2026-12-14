@@ -172,7 +172,7 @@ describe("ServerUpdatesAction", () => {
       environmentId: "batch-a" as EnvironmentId,
       serverLabel: "Laptop",
       selfUpdate: "boot-service",
-      targetVersion: "0.0.31",
+      targetVersion: "0.0.31-fork.1", // fork: direct updates can start from the desktop version.
     },
     {
       environmentId: "batch-b" as EnvironmentId,
@@ -198,7 +198,11 @@ describe("ServerUpdatesAction", () => {
     await using screen = await mount();
     await click(screen, "Update all");
 
-    expect(testState.updateServer).toHaveBeenCalledTimes(2);
+    // fork: CLI servers install the upstream release.
+    expect(testState.updateServer.mock.calls.map(([call]) => call.input.targetVersion)).toEqual([
+      "0.0.31",
+      "0.0.31",
+    ]);
     expect(testState.toast).toHaveBeenCalledWith({
       type: "error",
       title: "Laptop update failed",

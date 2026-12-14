@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Native filesystem and subprocess boundary for the fork's unsigned Mac installer.
+// oxlint-disable effecttsgo/node-builtin-import -- Native filesystem and subprocess boundary for the fork's unsigned Mac installer.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

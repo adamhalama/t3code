@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Fork-owned CLI stays plain Node so it survives upstream Effect API changes.
+// oxlint-disable effecttsgo/node-builtin-import -- Fork-owned CLI stays plain Node so it survives upstream Effect API changes.
 // fork: release versions are <upstream>-fork.<n> (fork/README.md#versioning). No workspace imports,
 // so CI and fresh clones run it before `vp install`.
 //   node scripts/fork-version.ts next --upstream 0.1.7 < tags.txt   -> 0.1.7-fork.<n+1>

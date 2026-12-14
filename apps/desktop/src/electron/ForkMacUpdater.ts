@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Adapter for electron-updater's native Mac download and installation boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Adapter for electron-updater's native Mac download and installation boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Fork-owned sync script stays plain Node so it survives upstream Effect API changes.
+// oxlint-disable effecttsgo/node-builtin-import -- Fork-owned sync script stays plain Node so it survives upstream Effect API changes.
 // fork: rebases fork/main onto the newest upstream stable release and pushes only if install,
 // typecheck, and related tests pass. Usage and recovery: fork/UPDATE.md.
 import * as NodeChildProcess from "node:child_process";
@@ -47,7 +47,7 @@ export interface SyncFailureDetails {
   readonly output?: string;
 }
 
-// @effect-diagnostics-next-line extendsNativeError:off - plain Node script without an Effect runtime.
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Plain Node script without an Effect runtime.
 export class SyncFailure extends Error {
   readonly step: SyncStep;
   readonly details: SyncFailureDetails;
@@ -448,8 +448,13 @@ export function sync(options: SyncOptions, progress: SyncProgress = {}): "up-to-
           runCheck("install", vp, ["run", "ensure:electron"], NodePath.join(options.repoDir, dir));
         }
       }
-      for (const dir of packages.keys()) {
-        runCheck("typecheck", vp, ["run", "typecheck"], NodePath.join(options.repoDir, dir));
+      if (packages.size > 0) {
+        runCheck(
+          "typecheck",
+          vp,
+          ["exec", "effect-tsgo", "vp", "check", "--no-fmt", ...packages.keys()],
+          options.repoDir,
+        );
       }
       for (const [dir, files] of packages) {
         const args = relatedTestArgs(scriptsOf(dir).test, files);

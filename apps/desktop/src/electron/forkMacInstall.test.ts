@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Integration fixtures exercise the real Mac archive and installer tools in temporary bundles.
+// oxlint-disable effecttsgo/node-builtin-import -- Integration fixtures exercise the real Mac archive and installer tools in temporary bundles.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

@@ -54,16 +54,15 @@ git grep -nE 't3code(-dev)?://|com\.t3tools\.t3code|"\.t3"|\.t3/|t3code-v2' -- a
 
 ## 3. Verify
 
-The same checks the sync job runs, for each package the fork touches (`apps/desktop`,
-`apps/server`, `apps/web`, `packages/shared`, `scripts`):
+Use the upstream Effect lint and type checker for the packages the fork touches, then run the fork suites:
 
 ```sh
 vp install && vp run --filter @t3tools/desktop ensure:electron
-(cd apps/desktop && vp run typecheck && vp test run)
-(cd packages/shared && vp run typecheck && vp test run --config ../../vite.config.ts --dir .)
-(cd scripts && vp run typecheck && vp test run --config ../vite.config.ts --dir . build-desktop-artifact fork-)
-(cd apps/server && vp run typecheck)
-(cd apps/web && vp run typecheck)
+vp exec effect-tsgo vp check --no-fmt apps/desktop apps/mobile apps/server apps/web packages/shared packages/contracts packages/provider-core packages/client-runtime scripts
+(cd apps/desktop && vp test run)
+(cd packages/shared && vp test run --config ../../vite.config.ts --dir .)
+(cd scripts && vp test run --config ../vite.config.ts --dir . build-desktop-artifact fork-)
+vp test run apps/web/src/fork packages/contracts/src/keybindings apps/server/src/keybindings.test.ts packages/client-runtime/src/state/promptCache packages/client-runtime/src/state/contextWindow
 ```
 
 Do not run repo-wide checks (`vp check`, `vp run -r ...`).

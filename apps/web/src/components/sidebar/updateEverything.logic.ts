@@ -12,6 +12,7 @@ import {
   type ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
 import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { forkServerUpdateVersion, isForkVersion } from "@t3tools/shared/forkIdentity"; // fork: server targets
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { msg, plural, part } from "gt-react";
 
@@ -90,6 +91,8 @@ export function resolveFleetTargetVersion(
   appTarget: string,
   registryVersion: string | null,
 ): string {
+  // fork: npm latest can be newer than the upstream release this desktop build uses.
+  if (isForkVersion(appTarget)) return appTarget;
   return registryVersion !== null &&
     cliReleaseChannelOf(registryVersion) === cliReleaseChannelOf(appTarget) &&
     compareSemverVersions(registryVersion, appTarget) > 0
@@ -161,7 +164,7 @@ export function collectServerUpdateTargets(
       selfUpdate,
       installation: config.environment.capabilities.serverInstallation,
       desktopAppUpdate,
-      targetVersion,
+      targetVersion: forkServerUpdateVersion(targetVersion, selfUpdate), // fork: include staging and retries
     };
     targets.push(target);
   }

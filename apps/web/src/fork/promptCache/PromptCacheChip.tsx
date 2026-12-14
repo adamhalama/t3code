@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/state/prompt-cache";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { formatPercent } from "@t3tools/shared/usageFormat";
+import { useGT, useMessages } from "gt-react";
 import { SnowflakeIcon, TimerIcon } from "lucide-react";
 import { memo } from "react";
 
@@ -31,6 +32,8 @@ export const PromptCacheChip = memo(function PromptCacheChip(props: {
   readonly threadId: ThreadId;
   readonly placement: "composer" | "header";
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const view = usePromptCacheView(scopeThreadRef(props.environmentId, props.threadId));
   const compaction = useThreadCompaction(view?.threadKey ?? null);
   const [askBeforeColdSend, setAskBeforeColdSend] = useAskBeforeColdSend();
@@ -38,6 +41,7 @@ export const PromptCacheChip = memo(function PromptCacheChip(props: {
   if (view === null || view.state === null) return null;
 
   const { state } = view;
+  const label = formatPromptCacheLabel(state, m);
   const cold = state.kind === "cold";
   // A cold cache below the warning size reads in the same quiet style as a warm one.
   const warn = cold && isWorthWarning({ tokens: state.tokens, coldCostUsd: null });
@@ -53,26 +57,26 @@ export const PromptCacheChip = memo(function PromptCacheChip(props: {
           <Badge
             variant={warn ? "error" : "secondary"}
             size={props.placement === "composer" ? "control" : "default"}
-            render={<button type="button" aria-label={formatPromptCacheLabel(state)} />}
+            render={<button type="button" aria-label={label} />}
           />
         }
       >
         {cold ? <SnowflakeIcon aria-hidden="true" /> : <TimerIcon aria-hidden="true" />}
         <span className="tabular-nums">
-          {cold ? formatPromptCacheLabel(state) : formatPromptCacheMinutesLeft(state.msLeft)}
+          {cold ? label : formatPromptCacheMinutesLeft(state.msLeft, m)}
         </span>
       </PopoverTrigger>
       <PopoverPopup width="md" side={props.placement === "composer" ? "top" : "bottom"}>
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
-            <PopoverTitle>{cold ? "Prompt cache cold" : "Prompt cache warm"}</PopoverTitle>
+            <PopoverTitle>{cold ? gt`Prompt cache cold` : gt`Prompt cache warm`}</PopoverTitle>
             <p className="text-muted-foreground text-xs">
               {cold
-                ? `Expired at ${expiresAt}, ${formatPromptCacheMinutesAgo(state.msSince)} ago.`
-                : `Expires at ${expiresAt}, ${formatPromptCacheMinutesLeft(state.msLeft)}.`}
+                ? gt`Expired at ${{ expiresAt }}, ${{ elapsed: formatPromptCacheMinutesAgo(state.msSince, m) }} ago.`
+                : gt`Expires at ${{ expiresAt }}, ${{ left: formatPromptCacheMinutesLeft(state.msLeft, m) }}.`}
               {view.hitShare === null
                 ? null
-                : ` Last reply read ${formatPercent(view.hitShare, 0)} of its input from the cache.`}
+                : gt` Last reply read ${{ share: formatPercent(view.hitShare, 0) }} of its input from the cache.`}
             </p>
           </div>
           <PromptCacheCostRows tokens={view.tokens} prices={view.prices} />
@@ -83,7 +87,7 @@ export const PromptCacheChip = memo(function PromptCacheChip(props: {
                 checked={askBeforeColdSend}
                 onCheckedChange={(checked) => setAskBeforeColdSend(checked)}
               />
-              Ask before a cold send
+              {gt`Ask before a cold send`}
             </Label>
             <Button
               size="sm"
@@ -91,7 +95,7 @@ export const PromptCacheChip = memo(function PromptCacheChip(props: {
               disabled={compaction === null || compaction.disabled}
               onClick={() => compaction?.compact()}
             >
-              Compact now
+              {gt`Compact now`}
             </Button>
           </div>
         </div>

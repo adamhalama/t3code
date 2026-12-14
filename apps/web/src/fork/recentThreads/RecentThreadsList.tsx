@@ -3,6 +3,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
 } from "@t3tools/client-runtime/state/thread-status";
+import { msg, useGT, useMessages } from "gt-react";
 import {
   AlarmClockIcon,
   CircleAlertIcon,
@@ -32,19 +33,23 @@ import { parseRecentDraftKey } from "./recentThreadsMru";
 
 // The statuses sidebar rows show, with the same icons and colors.
 const STATUS_ICONS: Record<string, { icon: LucideIcon; label: string; className: string }> = {
-  working: { icon: CircleDashedIcon, label: "Working", className: "text-info-foreground" },
-  waiting: { icon: CircleDotDashedIcon, label: "Waiting", className: "text-muted-foreground" },
-  approval: { icon: ShieldQuestionIcon, label: "Approval", className: "text-warning-foreground" },
+  working: { icon: CircleDashedIcon, label: msg("Working"), className: "text-info-foreground" },
+  waiting: { icon: CircleDotDashedIcon, label: msg("Waiting"), className: "text-muted-foreground" },
+  approval: {
+    icon: ShieldQuestionIcon,
+    label: msg("Approval"),
+    className: "text-warning-foreground",
+  },
   input: {
     icon: MessageCircleQuestionIcon,
-    label: "Input",
+    label: msg("Input"),
     className: "text-indigo-600 dark:text-indigo-300",
   },
-  request: { icon: UserRoundIcon, label: "Request", className: "text-guest-foreground" },
-  limited: { icon: CircleAlertIcon, label: "Limited", className: "text-warning-foreground" },
-  failed: { icon: CircleAlertIcon, label: "Failed", className: "text-error-foreground" },
-  woke: { icon: AlarmClockIcon, label: "Woke", className: "text-warning-foreground" },
-  done: { icon: CircleCheckIcon, label: "Done", className: "text-success-foreground" },
+  request: { icon: UserRoundIcon, label: msg("Request"), className: "text-guest-foreground" },
+  limited: { icon: CircleAlertIcon, label: msg("Limited"), className: "text-warning-foreground" },
+  failed: { icon: CircleAlertIcon, label: msg("Failed"), className: "text-error-foreground" },
+  woke: { icon: AlarmClockIcon, label: msg("Woke"), className: "text-warning-foreground" },
+  done: { icon: CircleCheckIcon, label: msg("Done"), className: "text-success-foreground" },
 };
 
 function compactTimeLabel(label: string): string {
@@ -73,20 +78,24 @@ function useThreadStatusKey(thread: SidebarThreadSummary | null, threadKey: stri
 }
 
 function StatusOrTime(props: { thread: SidebarThreadSummary; threadKey: string }) {
+  const m = useMessages();
   const statusKey = useThreadStatusKey(props.thread, props.threadKey);
   const status = statusKey === null ? undefined : STATUS_ICONS[statusKey];
   if (status === undefined) {
     return <RelativeTime timestamp={props.thread.latestUserMessageAt ?? props.thread.updatedAt} />;
   }
   const Icon = status.icon;
-  return <Icon role="img" aria-label={status.label} className={cn("size-3.5", status.className)} />;
+  return (
+    <Icon role="img" aria-label={m(status.label)} className={cn("size-3.5", status.className)} />
+  );
 }
 
 function useRecentDraftTitle(draftId: DraftId | null): string | null {
+  const m = useMessages();
   const composer = useComposerDraftStore((state) =>
     draftId === null ? null : (state.draftsByThreadKey[draftId] ?? null),
   );
-  return draftId === null ? null : draftPreview(composer);
+  return draftId === null ? null : draftPreview(composer, m);
 }
 
 function useRecentThread(threadKey: string) {
@@ -104,10 +113,11 @@ function useRecentThread(threadKey: string) {
 }
 
 function RecentThreadStatus(props: { thread: SidebarThreadSummary | null; threadKey: string }) {
+  const gt = useGT();
   return props.thread === null ? (
     <SquarePenIcon
       role="img"
-      aria-label="Unsent draft"
+      aria-label={gt`Unsent draft`}
       className="size-3.5 text-warning-foreground"
     />
   ) : (

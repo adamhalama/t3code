@@ -1,4 +1,10 @@
 {
+  "0e1492b51397cdbb": "Falta < 1 min",
+  "fa9c4fc3506bab15": ["Faltam ", ["minutes"], " min"],
+  "85124ff946ad74e3": "< 1 min",
+  "3d799f1cb8173d21": [["minutes"], " min"],
+  "aae1cd6d8e433762": ["Cache ativo · ", ["left"]],
+  "3b2142fa4785b272": ["Cache expirado · ", ["elapsed"], " · ", ["tokens"]],
   "20bcb51b72f81d18": "Carregar mesmo assim",
   "ff043b6f11a3c75e": "Este arquivo é grande demais para a prévia.",
   "1cddd78588e82fc5": "Chats",

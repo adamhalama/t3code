@@ -1,10 +1,11 @@
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import { msg, part, plural, type M } from "gt-react";
 import type { ComposerThreadDraftState } from "../../composerDraftStore";
 
-export function draftPreview(composer: ComposerThreadDraftState | null): string {
-  if (composer === null) return "New thread";
+export function draftPreview(composer: ComposerThreadDraftState | null, resolve: M): string {
+  if (composer === null) return resolve(msg("New thread"));
   const prompt = assistantCitationsToPlainText(
     composerFileLinksToPlainText(
       replaceComposerContextReferences(composer.prompt, (occurrence) => occurrence.label),
@@ -20,5 +21,9 @@ export function draftPreview(composer: ComposerThreadDraftState | null): string 
     composer.terminalContexts.length +
     composer.previewAnnotations.length +
     composer.reviewComments.length;
-  return count === 0 ? "New thread" : `${count} attachment${count === 1 ? "" : "s"}`;
+  return count === 0
+    ? resolve(msg("New thread"))
+    : resolve(
+        msg`${plural({ count }, { one: part`${{ count }} attachment`, other: part`${{ count }} attachments` })}`,
+      );
 }

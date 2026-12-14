@@ -1,4 +1,10 @@
 {
+  "0e1492b51397cdbb": "Il reste < 1 min",
+  "fa9c4fc3506bab15": ["Il reste ", ["minutes"], " min"],
+  "85124ff946ad74e3": "< 1 min",
+  "3d799f1cb8173d21": [["minutes"], " min"],
+  "aae1cd6d8e433762": ["Cache actif · ", ["left"]],
+  "3b2142fa4785b272": ["Cache expiré · ", ["elapsed"], " · ", ["tokens"]],
   "20bcb51b72f81d18": "Charger quand même",
   "ff043b6f11a3c75e": "Ce fichier est trop volumineux pour être prévisualisé.",
   "1cddd78588e82fc5": "Discussions",

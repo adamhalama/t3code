@@ -556,7 +556,7 @@ const SETTINGS_SEARCH_ITEMS = [
   // fork: Ctrl+Tab recent thread switcher
   {
     id: "recent-threads-timeout",
-    title: "Recent threads timeout",
+    title: msg("Recent threads timeout"),
     to: "/settings/general",
     searchTerms: ["ctrl tab switcher recent threads expire forget minutes mru"],
   },

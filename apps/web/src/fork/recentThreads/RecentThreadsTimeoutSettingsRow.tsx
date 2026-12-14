@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { SettingResetButton, SettingsRow } from "../../components/settings/settingsLayout";
@@ -19,14 +20,15 @@ import {
   setRecentThreadsTimeoutMinutes,
 } from "./recentThreadsStore";
 
-function timeoutLabel(minutes: number): string {
-  if (minutes === 0) return "Never";
-  if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
-  return `${minutes} minutes`;
-}
-
 /** Settings → General → Sidebar: how long a thread you left stays in the Ctrl+Tab switcher. */
 export function RecentThreadsTimeoutSettingsRow() {
+  const gt = useGT();
+  const timeoutLabel = (minutes: number) => {
+    if (minutes === 0) return gt`Never`;
+    if (minutes % 60 === 0)
+      return minutes === 60 ? gt`1 hour` : gt`${{ hours: minutes / 60 }} hours`;
+    return gt`${{ minutes }} minutes`;
+  };
   const setting = useSearchableSetting();
   const [minutes, setMinutes] = useState(getRecentThreadsTimeoutMinutes);
   const update = (next: number) => {
@@ -36,11 +38,11 @@ export function RecentThreadsTimeoutSettingsRow() {
   return (
     <SettingsRow
       {...setting("recent-threads-timeout")}
-      description="Threads you left longer ago than this drop out of the Ctrl+Tab switcher. The thread you came from always stays."
+      description={gt`Threads you left longer ago than this drop out of the Ctrl+Tab switcher. The thread you came from always stays.`}
       resetAction={
         minutes !== DEFAULT_RECENT_THREADS_TIMEOUT_MINUTES ? (
           <SettingResetButton
-            ariaLabel="Reset recent threads timeout to default"
+            ariaLabel={gt`Reset recent threads timeout to default`}
             onClick={() => update(DEFAULT_RECENT_THREADS_TIMEOUT_MINUTES)}
           />
         ) : null
@@ -52,7 +54,11 @@ export function RecentThreadsTimeoutSettingsRow() {
             if (value !== null) update(Number(value));
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-44" aria-label="Recent threads timeout">
+          <SelectTrigger
+            size="sm"
+            className="w-full sm:w-44"
+            aria-label={gt`Recent threads timeout`}
+          >
             <SelectValue>{timeoutLabel(minutes)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>

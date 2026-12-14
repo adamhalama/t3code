@@ -1,4 +1,10 @@
 {
+  "0e1492b51397cdbb": "< 1 Min. übrig",
+  "fa9c4fc3506bab15": ["Noch ", ["minutes"], " Min."],
+  "85124ff946ad74e3": "< 1 Min.",
+  "3d799f1cb8173d21": [["minutes"], " Min."],
+  "aae1cd6d8e433762": ["Cache warm · ", ["left"]],
+  "3b2142fa4785b272": ["Cache kalt · ", ["elapsed"], " · ", ["tokens"]],
   "20bcb51b72f81d18": "Trotzdem laden",
   "ff043b6f11a3c75e": "Diese Datei ist zu groß für die Vorschau.",
   "1cddd78588e82fc5": "Chats",

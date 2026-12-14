@@ -1,6 +1,7 @@
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { KeybindingShortcut } from "@t3tools/contracts";
 import { useParams, useRouter, type AnyRouter } from "@tanstack/react-router";
+import { useGT } from "gt-react";
 import { useEffect } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
@@ -64,6 +65,7 @@ function heldModifiersOfShortcut(shortcut: KeybindingShortcut | undefined): Held
 function holdKeyLabel(held: HeldModifiers): string {
   const mac = isMacPlatform(navigator.platform);
   if (held.ctrl) return "Ctrl";
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- These are keyboard key names.
   if (held.meta) return mac ? "Cmd" : "Meta";
   return mac ? "Option" : "Alt";
 }
@@ -323,22 +325,23 @@ function RecentThreadsPanel() {
 }
 
 function RecentThreadsSlimPanel() {
+  const gt = useGT();
   const items = useRecentThreadsStore((state) => state.switcher.items);
   const selected = useRecentThreadsStore((state) => state.switcher.selected);
   return (
     <aside
-      aria-label="Recent threads"
+      aria-label={gt`Recent threads`}
       data-recent-switch-surface=""
       data-testid="recent-threads-panel"
       className="fixed inset-y-0 left-0 z-50 flex w-75 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground shadow-2xl transition-[opacity,translate] duration-150 ease-out [-webkit-app-region:no-drag] starting:-translate-x-6 starting:opacity-0 motion-reduce:transition-none"
     >
       <div className="flex h-12 shrink-0 items-center pr-4 pl-13 text-sm font-medium text-muted-foreground">
-        Recent threads
+        {gt`Recent threads`}
       </div>
       <RecentThreadsChip className="mx-2 mb-2 shrink-0" />
       <ul
         role="listbox"
-        aria-label="Recent threads"
+        aria-label={gt`Recent threads`}
         className="min-h-0 space-y-0.5 overflow-y-auto px-2 pb-2"
       >
         {items.map((key, index) => (

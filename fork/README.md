@@ -179,7 +179,7 @@ arch) merge the manifests with `scripts/merge-update-manifests.ts` as `release.y
 2. If it is newer, rebase the fork commits (`v<old>..fork/main`) onto `v<new>`, dropping the
    previous sync commit, and commit the new `fork/UPSTREAM_VERSION` as
    `chore(fork): sync to upstream v<new> [skip ci]`.
-3. Run `vp install`, `vp run typecheck` in every package the fork touches, and those packages'
+3. Run `vp install`, the upstream Effect lint and type check on the packages the fork touches, and those packages'
    tests related to the fork's changes (`vp test related`).
 4. If everything passes, push `fork/main` with `--force-with-lease`, disable any new upstream
    workflows, and dispatch `fork-release.yml`. The dispatch runs the new commit's workflow files,
@@ -204,6 +204,8 @@ Upstream files the fork changes. Every hunk is marked with a `fork:` comment; al
 | `scripts/build-desktop-artifact.ts`                                              | +13 −10 | appId, productName, artifact name, Linux exe, package name, publish feed and `latest` channel |
 | `packages/shared/package.json`                                                   | +4      | export `./forkIdentity`                                                                       |
 | `apps/web/src/components/settings/SettingsPanels.tsx`                            | +3 −1   | hide the update-track picker                                                                  |
+| `apps/web/vite/desktopFrontend.ts`                                               | +3 −1   | store development frontend keys in the fork home                                              |
+| `apps/{web,mobile}/src/i18n/translations/*.json`                                 | small   | Ctrl+Tab and prompt cache messages; shared cache labels are scanned by both clients           |
 | `apps/desktop/src/app/DesktopEarlyElectronStartup.ts`                            | +5 −1   | Linux desktop entry name                                                                      |
 | `apps/desktop/src/app/DesktopEnvironment.ts`                                     | +10 −2  | display name, AppUserModelId                                                                  |
 | `apps/desktop/src/app/DesktopLegacyLocalStorage.ts`                              | +2 −1   | no V1 profile import                                                                          |

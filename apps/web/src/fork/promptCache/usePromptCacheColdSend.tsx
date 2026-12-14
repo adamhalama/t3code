@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/prompt-cache";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { formatTokens } from "@t3tools/shared/usageFormat";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import {
@@ -112,13 +113,15 @@ function ColdSendDialogPopup(props: {
   readonly onResolve: (choice: PromptCacheColdSendChoice, dontAskAgain: boolean) => void;
 }) {
   const { tokens, msSince, prices } = props.pending;
+  const gt = useGT();
+  const m = useMessages();
   const [dontAskAgain, setDontAskAgain] = useState(false);
   return (
     <AlertDialogPopup>
       <AlertDialogHeader>
-        <AlertDialogTitle>Prompt cache expired</AlertDialogTitle>
+        <AlertDialogTitle>{gt`Prompt cache expired`}</AlertDialogTitle>
         <AlertDialogDescription>
-          {`This thread's prompt cache went cold ${formatPromptCacheMinutesAgo(msSince)} ago. Sending now writes all ${formatTokens(tokens)} tokens of context to the cache again.`}
+          {gt`This thread's prompt cache went cold ${{ elapsed: formatPromptCacheMinutesAgo(msSince, m) }} ago. Sending now writes all ${{ tokens: formatTokens(tokens) }} tokens of context to the cache again.`}
         </AlertDialogDescription>
         <PromptCacheCostRows tokens={tokens} prices={prices} />
         <Label>
@@ -126,15 +129,17 @@ function ColdSendDialogPopup(props: {
             checked={dontAskAgain}
             onCheckedChange={(checked) => setDontAskAgain(checked)}
           />
-          Don't ask again
+          {gt`Don't ask again`}
         </Label>
       </AlertDialogHeader>
       <AlertDialogFooter>
-        <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+        <AlertDialogClose render={<Button variant="outline" />}>{gt`Cancel`}</AlertDialogClose>
         <Button variant="outline" onClick={() => props.onResolve("keep", dontAskAgain)}>
-          Send anyway
+          {gt`Send anyway`}
         </Button>
-        <Button onClick={() => props.onResolve("compact", dontAskAgain)}>Compact first</Button>
+        <Button
+          onClick={() => props.onResolve("compact", dontAskAgain)}
+        >{gt`Compact first`}</Button>
       </AlertDialogFooter>
     </AlertDialogPopup>
   );

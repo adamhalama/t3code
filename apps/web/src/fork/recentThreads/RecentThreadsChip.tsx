@@ -1,3 +1,4 @@
+import { T, useGT, Var } from "gt-react";
 import { ChevronLeftIcon, ChevronRightIcon, HistoryIcon } from "lucide-react";
 import { useLayoutEffect, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
@@ -21,11 +22,18 @@ function useHoldKeyLabel(): string {
 }
 
 function RecentThreadsFooter(props: { listCollapsed: boolean }) {
+  const gt = useGT();
   const holdKey = useHoldKeyLabel();
   return (
     <div className="flex items-center gap-3 rounded-b-xl border-t border-foreground/[0.07] bg-foreground/[0.025] px-3.5 py-2 text-xs font-medium text-muted-foreground">
       <span className="inline-flex items-center gap-1.5">
-        release <Kbd>{holdKey}</Kbd> open
+        <T>
+          release{" "}
+          <Kbd>
+            <Var>{holdKey}</Var>
+          </Kbd>{" "}
+          open
+        </T>
       </span>
       <span className="flex-1" />
       <span className="inline-flex items-center gap-1.5">
@@ -33,7 +41,7 @@ function RecentThreadsFooter(props: { listCollapsed: boolean }) {
           <Kbd>{holdKey}</Kbd>
           <Kbd>L</Kbd>
         </span>
-        {props.listCollapsed ? "expand" : "fold"}
+        {props.listCollapsed ? gt`expand` : gt`fold`}
       </span>
     </div>
   );
@@ -41,6 +49,7 @@ function RecentThreadsFooter(props: { listCollapsed: boolean }) {
 
 /** The list that flies out beside the chip, pointing at it. */
 function RecentThreadsPopover(props: { anchor: HTMLElement }) {
+  const gt = useGT();
   const items = useRecentThreadsStore((state) => state.switcher.items);
   const selected = useRecentThreadsStore((state) => state.switcher.selected);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
@@ -65,7 +74,7 @@ function RecentThreadsPopover(props: { anchor: HTMLElement }) {
   return createPortal(
     <div
       role="dialog"
-      aria-label="Recent threads"
+      aria-label={gt`Recent threads`}
       data-recent-switch-surface=""
       data-testid="recent-threads-popover"
       style={style}
@@ -77,7 +86,7 @@ function RecentThreadsPopover(props: { anchor: HTMLElement }) {
       />
       <ul
         role="listbox"
-        aria-label="Recent threads"
+        aria-label={gt`Recent threads`}
         className="min-h-0 overflow-y-auto px-2 pt-1.5 pb-2 scroll-py-2"
       >
         {items.map((key, index) => (
@@ -101,6 +110,7 @@ function RecentThreadsPopover(props: { anchor: HTMLElement }) {
  * selection. The controller toggles it on pointer down, so Ctrl+click works.
  */
 export function RecentThreadsChip(props: { className?: string }) {
+  const gt = useGT();
   const listCollapsed = useRecentThreadsStore((state) => state.switcher.listCollapsed);
   const selected = useRecentThreadsStore((state) => state.switcher.selected);
   const count = useRecentThreadsStore((state) => state.switcher.items.length);
@@ -116,7 +126,7 @@ export function RecentThreadsChip(props: { className?: string }) {
         role="button"
         tabIndex={-1}
         aria-expanded={!listCollapsed}
-        aria-label={listCollapsed ? "Show recent threads list" : "Hide recent threads list"}
+        aria-label={listCollapsed ? gt`Show recent threads list` : gt`Hide recent threads list`}
         data-recent-switch-toggle=""
         data-testid="recent-threads-chip"
         className={cn(
@@ -138,7 +148,7 @@ export function RecentThreadsChip(props: { className?: string }) {
           </>
         ) : (
           <>
-            <span className="flex-1">Recent</span>
+            <span className="flex-1">{gt`Recent`}</span>
             <span className="text-xs text-muted-foreground tabular-nums">{position}</span>
           </>
         )}

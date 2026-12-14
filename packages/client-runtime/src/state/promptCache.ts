@@ -4,6 +4,7 @@ import type {
   UsageModelPriceOverride,
 } from "@t3tools/contracts";
 import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
+import { mFallback, msg, type M } from "gt-i18n";
 
 const MINUTE_MS = 60_000;
 
@@ -211,19 +212,25 @@ function wholeMinutes(ms: number): number {
   return Math.floor(Math.max(0, ms) / MINUTE_MS);
 }
 
-export function formatPromptCacheMinutesLeft(msLeft: number): string {
-  return msLeft < MINUTE_MS ? "< 1 min left" : `${wholeMinutes(msLeft)} min left`;
+export function formatPromptCacheMinutesLeft(msLeft: number, resolve: M = mFallback): string {
+  return msLeft < MINUTE_MS
+    ? resolve(msg("< 1 min left"))
+    : resolve(msg`${{ minutes: wholeMinutes(msLeft) }} min left`);
 }
 
-export function formatPromptCacheMinutesAgo(msSince: number): string {
-  return msSince < MINUTE_MS ? "< 1 min" : `${wholeMinutes(msSince)} min`;
+export function formatPromptCacheMinutesAgo(msSince: number, resolve: M = mFallback): string {
+  return msSince < MINUTE_MS
+    ? resolve(msg("< 1 min"))
+    : resolve(msg`${{ minutes: wholeMinutes(msSince) }} min`);
 }
 
 /** "Cache warm · 3 min left" or "Cache cold · 14 min · 412K". */
-export function formatPromptCacheLabel(state: PromptCacheState): string {
+export function formatPromptCacheLabel(state: PromptCacheState, resolve: M = mFallback): string {
   return state.kind === "warm"
-    ? `Cache warm · ${formatPromptCacheMinutesLeft(state.msLeft)}`
-    : `Cache cold · ${formatPromptCacheMinutesAgo(state.msSince)} · ${formatTokens(state.tokens)}`;
+    ? resolve(msg`Cache warm · ${{ left: formatPromptCacheMinutesLeft(state.msLeft, resolve) }}`)
+    : resolve(
+        msg`Cache cold · ${{ elapsed: formatPromptCacheMinutesAgo(state.msSince, resolve) }} · ${{ tokens: formatTokens(state.tokens) }}`,
+      );
 }
 
 /** Share of the last request's input read from the cache, or null when the provider did not say. */

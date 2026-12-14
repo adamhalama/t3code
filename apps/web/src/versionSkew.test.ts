@@ -29,6 +29,7 @@ describe("versionSkew", () => {
         baseDir: "/data/t3 home",
       }),
     ).toBe("'/opt/maria'\\''s bin/t3' update --base-dir '/data/t3 home' 0.0.45");
+    expect(manualServerUpdateCommand("0.1.15-fork.1")).toBe("npx t3@0.1.15"); // fork
   });
   beforeEach(() => {
     branding.APP_VERSION = "0.0.34";

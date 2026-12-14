@@ -69,6 +69,8 @@ describe("resolveFleetTargetVersion", () => {
     expect(resolveFleetTargetVersion(offered, "0.1.14-nightly.20261201.5530")).toBe(offered);
     expect(resolveFleetTargetVersion(offered, "0.1.15")).toBe(offered);
     expect(resolveFleetTargetVersion(offered, null)).toBe(offered);
+    // fork: npm can be ahead of the fork's latest desktop release.
+    expect(resolveFleetTargetVersion("0.1.15-fork.1", "0.1.16")).toBe("0.1.15-fork.1");
   });
 });
 
@@ -96,12 +98,12 @@ describe("collectServerUpdateTargets", () => {
         machine("manual", "0.0.40", undefined),
         withoutDesktopControl(machine("wsl-backend", "0.0.40", "desktop-managed")),
       ],
-      "0.0.50",
+      "0.0.50-fork.1", // fork: only CLI hosts install the upstream version.
     );
 
     expect(targets.map((target) => [target.serverLabel, target.targetVersion])).toEqual([
       ["service", "0.0.50"],
-      ["other-desktop", "0.0.50"],
+      ["other-desktop", "0.0.50-fork.1"], // fork
     ]);
     expect(skipped.map((entry) => [entry.label, entry.reason])).toEqual([
       ["nightly-service", "on the nightly channel"],

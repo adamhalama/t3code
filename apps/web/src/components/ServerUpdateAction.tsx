@@ -40,6 +40,7 @@ import { environmentPresentations } from "~/state/presentation";
 import { ManagedControl } from "./ManagedPolicy";
 import { manualServerUpdateCommand } from "~/versionSkew";
 import { crossesReleaseTrack } from "@t3tools/shared/cliRelease";
+import { forkServerUpdateVersion } from "@t3tools/shared/forkIdentity"; // fork: server targets
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -148,7 +149,7 @@ export function useServerUpdate() {
     const result = await updateServer({
       environmentId,
       input: {
-        targetVersion,
+        targetVersion: forkServerUpdateVersion(targetVersion, selfUpdate), // fork: direct updates and retries
         ...(target.channel === undefined ? {} : { channel: target.channel }),
         ...(target.targetDatabaseMigration === undefined
           ? {}

@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
+import { forkUpstreamVersion } from "@t3tools/shared/forkIdentity"; // fork: manual updates
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
 
@@ -102,9 +103,10 @@ export function supportsDesktopAppUpdate(
 }
 
 export function manualServerUpdateCommand(
-  targetVersion: string,
+  version: string, // fork: was targetVersion
   installation?: ServerInstallation,
 ): string {
+  const targetVersion = forkUpstreamVersion(version); // fork: CLI releases are upstream only.
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   if (installation?.kind === "npm-global") {
     return `npm install --global --prefix ${quote(installation.prefix)} t3@${targetVersion}`;

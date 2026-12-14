@@ -21,6 +21,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
+import { forkServerUpdateVersion } from "@t3tools/shared/forkIdentity"; // fork: server targets
 
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 import { makeWsRpcProtocolClient, PING_TIMEOUT } from "../rpc/protocol.ts";
@@ -120,6 +121,12 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
         ),
       });
     }
+
+    // fork: CLI servers install upstream releases, which never carry fork versions.
+    input = {
+      ...input,
+      targetVersion: forkServerUpdateVersion(input.targetVersion, capabilities.serverSelfUpdate),
+    };
 
     const result = yield* Effect.scoped(
       Effect.gen(function* () {

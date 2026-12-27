@@ -716,6 +716,7 @@ export interface OrchestratorV2Shape {
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, OrchestratorV2Error>,
     OrchestratorV2Error
   >;
+  readonly getLinkedCaptainResults?: ProjectionStoreV2["Service"]["getLinkedCaptainResults"];
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, OrchestratorV2Error>;
@@ -5127,6 +5128,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? command.group
         : undefined;
     const returnMail = yield* Captain.ReturnMail;
+    const linkedCaptain = yield* Captain.LinkedOwner;
+    if (linkedCaptain) {
+      const pilot = yield* pilotSettings;
+      if (
+        !Captain.acceptsLinked(pilot) ||
+        !command.linkOrigin ||
+        command.captain ||
+        command.launchedFrom?.environmentId !== linkedCaptain.environmentId ||
+        command.launchedFrom.threadId !== linkedCaptain.threadId
+      )
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Linked captain registration changed.",
+        });
+    }
     let captainId: ThreadId | undefined;
     if (command.captain !== undefined && !(yield* Captain.LegacyTags)) {
       const pilot = yield* pilotSettings;
@@ -5154,6 +5171,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const thread: OrchestrationV2AppThread = {
       ...(captainId === undefined ? {} : { captainId }),
+      ...(linkedCaptain ? { linkedCaptain, tags: ["owner:" + linkedCaptain.name] } : {}),
       createdBy: command.createdBy,
       creationSource: command.creationSource,
       id: command.threadId,
@@ -5681,7 +5699,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       command.type === "thread.tag.set" &&
       hasCaptainPrefix(command.tag) &&
-      ((yield* Captain.TagActor) || !!thread.captainId || (yield* usesCaptainTags(thread)))
+      (thread.linkedCaptain ||
+        (yield* Captain.TagActor) ||
+        !!thread.captainId ||
+        (yield* usesCaptainTags(thread)))
     ) {
       const reject = (cause: string) =>
         new OrchestratorDispatchError({
@@ -5689,7 +5710,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause,
         });
-      const policy = Captain.live(yield* pilotSettings, serverSettings.captainDatabase);
+      const config = yield* pilotSettings;
+      const policy = Captain.live(config, serverSettings.captainDatabase);
+      if (thread.linkedCaptain) {
+        const sender = yield* Captain.LinkedActor;
+        if (
+          !command.tag.startsWith("action:") ||
+          config.mode !== "active" ||
+          !config.mailbox ||
+          !Captain.ownsLinked(thread, sender)
+        )
+          return yield* reject("Only the linked owner can request human action.");
+      }
       if (thread.captainId && (!policy || !activeBinding(policy.pilot, thread)))
         return yield* reject("Captain metadata is paused.");
       if ((yield* Captain.TagActor) && (!policy || !activeBinding(policy.pilot, thread)))
@@ -19568,9 +19600,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const pilot = yield* pilotSettings;
         const binding = activeBinding(pilot, thread);
         if (
-          pilot.mode === "active" &&
-          ((thread.captainId && !binding) ||
-            pilot.followUps?.some((item) => item.thread === thread.id && item.run === latest?.id))
+          thread.linkedCaptain ||
+          (pilot.mode === "active" &&
+            ((thread.captainId && !binding) ||
+              pilot.followUps?.some(
+                (item) => item.thread === thread.id && item.run === latest?.id,
+              )))
         )
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -21761,7 +21796,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) {
             return "superseded" as const;
           }
-          if (activeBinding(yield* pilotSettings, thread)) return "superseded" as const;
+          if (thread.linkedCaptain || activeBinding(yield* pilotSettings, thread))
+            return "superseded" as const;
           if (input.action === "settle") {
             yield* dispatchWithReceiptEffect({
               type: "thread.settle",
@@ -21972,6 +22008,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.map(Effect.mapError(shellProjectionError)),
         );
     }),
+    getLinkedCaptainResults: projectionStore.getLinkedCaptainResults,
     getThreadShell: Effect.fn("OrchestratorV2.getThreadShell")(function (threadId) {
       return projectionStore
         .getThreadShell(threadId)

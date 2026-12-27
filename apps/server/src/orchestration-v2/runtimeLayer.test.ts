@@ -1,4 +1,4 @@
-import { LegacyTags, TagActor, ReturnMail } from "./CaptainPolicy.ts";
+import { LinkedOwner, LinkedActor, LegacyTags, TagActor, ReturnMail } from "./CaptainPolicy.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -2624,6 +2624,103 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           results.map((r) => ({ ...r })),
           [{ worker: threadId, captain: caller.id, run: run.id, status: "completed" }],
         );
+
+        // A linked sender with the same thread id as the local captain must never
+        // deposit in the local mailbox or bypass the review guard on this server.
+        const owner = {
+          environmentId: EnvironmentId.make("other-machine"),
+          threadId: caller.id,
+          name: "auto",
+          ticket: "fwd:test",
+        };
+        const { captain: _captain, ...plain } = create;
+        const remoteId = ThreadId.make("linked-worker");
+        const origin = { sessionId: "paired", label: "Laptop", access: "full-access" as const };
+        yield* orchestrator
+          .dispatch({
+            ...plain,
+            commandId: CommandId.make("create-remote"),
+            threadId: remoteId,
+            launchedFrom: owner,
+            linkOrigin: origin,
+            initialMessage: {
+              messageId: MessageId.make("remote-message"),
+              text: "build",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.provideService(LinkedOwner, owner));
+        const remote = yield* orchestrator.getThreadProjection(remoteId);
+        assert.deepEqual(remote.thread.linkedCaptain, owner);
+        assert.deepEqual((yield* orchestrator.getThreadShell(remoteId))?.linkedCaptain, owner);
+        const remoteRun = remote.runs[0]!;
+        yield* sink.write({
+          commandId: CommandId.make("end-remote"),
+          events: [
+            {
+              type: "run.updated",
+              threadId: remoteId,
+              id: EventId.make("remote-done"),
+              runId: remoteRun.id,
+              occurredAt: end,
+              payload: {
+                ...remoteRun,
+                status: "completed",
+                startedAt: remoteRun.requestedAt,
+                completedAt: end,
+              },
+            },
+          ],
+        });
+        assert.deepEqual(yield* store.getCaptainResults!(remoteId), []);
+        assert.deepEqual(
+          yield* store.getLinkedCaptainResults!("different", "other-machine", 0),
+          [],
+        );
+        assert.deepEqual(yield* store.getLinkedCaptainResults!("paired", "wrong-machine", 0), []);
+        assert.deepEqual(
+          (yield* store.getLinkedCaptainResults!("paired", "other-machine", 0)).map((r) => ({
+            ...r,
+          })),
+          [
+            {
+              ticket: owner.ticket,
+              worker: remoteId,
+              captain: caller.id,
+              run: remoteRun.id,
+              status: "completed",
+            },
+          ],
+        );
+        const snapshotAt = (yield* orchestrator.getThreadProjection(remoteId)).thread.updatedAt;
+        yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            threadId: remoteId,
+            snapshotAt,
+            commandId: CommandId.make("settle-remote"),
+          })
+          .pipe(Effect.flip);
+        const tag = (sessionId: string, tag: string) =>
+          orchestrator
+            .dispatch({
+              type: "thread.tag.set",
+              threadId: remoteId,
+              commandId: CommandId.make("tag-" + sessionId + tag),
+              tag,
+              tagged: true,
+              expectedUpdatedAt: snapshotAt,
+            })
+            .pipe(
+              Effect.provideService(LinkedActor, { sessionId, linked: true, senderThread: owner }),
+            );
+        yield* tag("wrong", "action:test").pipe(Effect.flip);
+        yield* tag("paired", "release:auto").pipe(Effect.flip);
+        yield* tag("paired", "action:test");
+        assert.deepEqual((yield* orchestrator.getThreadProjection(remoteId)).thread.tags, [
+          "owner:auto",
+          "action:test",
+        ]);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
   it.effect("gates captain settlement on current receipts and reopens for human action", () =>

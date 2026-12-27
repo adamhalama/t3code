@@ -161,6 +161,14 @@ export type OrchestrationV2DelegatedFrom = typeof OrchestrationV2DelegatedFrom.T
  * then, for a client that cannot reach that environment. `senderThreadId` names only a
  * thread in this environment.
  */
+export const LinkedCaptain = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  name: CaptainSlug,
+  ticket: Schema.String,
+});
+export type LinkedCaptain = typeof LinkedCaptain.Type;
+
 export const OrchestrationV2LinkedSender = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -670,6 +678,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
   captainId: Schema.optional(ThreadId),
+  linkedCaptain: Schema.optional(LinkedCaptain),
   tags: Schema.optional(StoredThreadTags),
   /** A running agent's tool events advance updatedAt even between list and tag. */
   captainTagsChangedAtMs: Schema.optional(Schema.Number),
@@ -2894,6 +2903,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
   captainId: Schema.optional(ThreadId),
+  linkedCaptain: Schema.optional(LinkedCaptain),
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
@@ -2986,6 +2996,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeOrderKey: OrchestrationV2ThreadShell.fields.activeOrderKey,
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   captainId: OrchestrationV2ThreadShell.fields.captainId,
+  linkedCaptain: OrchestrationV2ThreadShell.fields.linkedCaptain,
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,

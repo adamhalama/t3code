@@ -281,6 +281,7 @@ export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
   | "tags"
   | "captainId"
+  | "linkedCaptain"
   | "id"
   | "projectId"
   | "branch"
@@ -1089,6 +1090,14 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  readonly getLinkedCaptainResults?: (
+    session: string,
+    origin: string,
+    cursor: number,
+  ) => Effect.Effect<
+    readonly import("@t3tools/contracts/orchestratorMcp").LinkedCaptainResult[],
+    ProjectionStoreV2Error
+  >;
   readonly getCaptainResults?: (
     threadId?: ThreadId,
   ) => Effect.Effect<readonly import("./CaptainMailbox.ts").WorkerResult[], ProjectionStoreV2Error>;
@@ -2099,6 +2108,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
   tags: fields.tags,
   captainId: fields.captainId,
+  linkedCaptain: fields.linkedCaptain,
   handoff: fields.handoff,
   activeProviderThreadId: fields.activeProviderThreadId,
   delegatedFrom: fields.delegatedFrom,
@@ -2779,6 +2789,7 @@ export function threadShellFromProjection(
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
+    ...(projection.thread.linkedCaptain ? { linkedCaptain: projection.thread.linkedCaptain } : {}),
     ...(projection.thread.captainId ? { captainId: projection.thread.captainId } : {}),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     ...(projection.thread.toolOverrides === undefined
@@ -3063,6 +3074,9 @@ function shellFromState(input: {
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
+    ...(input.state.thread.linkedCaptain
+      ? { linkedCaptain: input.state.thread.linkedCaptain }
+      : {}),
     ...(input.state.thread.captainId ? { captainId: input.state.thread.captainId } : {}),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     ...(input.state.thread.toolOverrides === undefined
@@ -13752,6 +13766,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         .join(", "),
     );
     // Separate from settlement candidates: pinned, snoozed and protected workers still owe results.
+    // Stable ordering, including older runs completed while the owner was offline.
+    // Each reconciliation starts at zero. A concurrent change is replayed next time.
+    const getLinkedCaptainResults = (session: string, origin: string, cursor: number) =>
+      sql<import("@t3tools/contracts/orchestratorMcp").LinkedCaptainResult>`
+        SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.linkedCaptain.threadId') AS captain,
+          json_extract(t.payload_json, '$.linkedCaptain.ticket') AS ticket,
+          r.run_id AS run, r.status AS status
+        FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id
+        WHERE t.deleted_at IS NULL
+          AND json_extract(t.payload_json, '$.linkOrigin.sessionId') = ${session}
+          AND json_extract(t.payload_json, '$.linkedCaptain.environmentId') = ${origin}
+          AND r.status IN ('completed','failed','interrupted','cancelled')
+          AND NOT ${isSilentShellRun("r")}
+        ORDER BY t.thread_id,r.ordinal LIMIT 100 OFFSET ${cursor}
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
     const getCaptainResults = (threadId?: ThreadId) =>
       sql<import("./CaptainMailbox.ts").WorkerResult>`
         SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.captainId') AS captain,
@@ -15148,6 +15178,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
+      getLinkedCaptainResults: readOnReader(getLinkedCaptainResults),
       getCaptainResults: readOnReader(getCaptainResults),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),

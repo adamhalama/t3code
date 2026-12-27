@@ -1,3 +1,8 @@
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
+import * as FileSystem from "effect/FileSystem";
+import { PILOT_OFF } from "@t3tools/contracts/threadTags";
+import * as Captain from "../orchestration-v2/CaptainPolicy.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -587,16 +592,15 @@ const makeLaptop = Effect.gen(function* () {
     name: string,
     args: Record<string, unknown>,
     capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
+    captainDatabase?: string,
   ) =>
-    server
-      .callTool({ name, arguments: args })
-      .pipe(
-        Effect.provideService(
-          McpInvocationContext.McpInvocationContext,
-          scopeOf(caller, capabilities),
-        ),
-        Effect.provideService(McpSchema.McpServerClient, mcpClient),
-      );
+    server.callTool({ name, arguments: args }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...scopeOf(caller, capabilities),
+        captainDatabase,
+      }),
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+    );
   const callAsClient = (name: string, args: Record<string, unknown>) =>
     server.callTool({ name, arguments: args }).pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
@@ -854,6 +858,61 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       expect(first).not.toContain("same-key");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("refuses an enrolled retry through a new pairing with automatic captains disabled", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, seen } = yield* setupLinked("full-access");
+      const folder = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const database = folder + "/mail.sqlite";
+      const caller = "thread:laptop-plan";
+      const owner = { name: "planner", project: "source", captain: caller };
+      // Simulate the durable reservation left before a lost reply on the previous pairing.
+      const crypto = yield* Digest.Digest;
+      const ticket =
+        "fwd:" +
+        Hex.encode(
+          yield* crypto.digest(
+            Digest.sha256,
+            new TextEncoder().encode("provider-session:" + caller + "\nlaunch-1"),
+          ),
+        );
+      Captain.reserveLinkedLaunch(
+        {
+          database,
+          env: laptop.environmentId,
+          projects: { planner: owner },
+          pilot: { ...PILOT_OFF, mode: "active", automatic: true, mailbox: true, roster: [owner] },
+        },
+        box.environmentId,
+        ticket,
+        caller,
+        "old-pairing",
+      );
+      const launch = (clientRequestId: string) =>
+        a.call(
+          caller,
+          "t3_thread_launch",
+          {
+            environmentId: box.environmentId,
+            projectId: boxProject,
+            title: "Run the suite there",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            message: "Run the suite.",
+            clientRequestId,
+          },
+          undefined,
+          database,
+        );
+      expect(failureOf(yield* launch("launch-1"))).toMatchObject({ code: "capability_denied" });
+      expect((yield* Ref.get(seen)).launches).toHaveLength(0);
+      expect((yield* launch("independent")).isError).toBe(false);
+      expect((yield* Ref.get(seen)).launches).toHaveLength(1);
+    }),
+  ).pipe(
+    Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer)),
+  ),
 );
 
 it.effect("launches in a linked environment with the caller's modes, retry-safe", () =>

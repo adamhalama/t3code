@@ -59,7 +59,11 @@ function CaptainControls({ environment }: { environment: string }) {
       !t.source.delegatedFrom,
   );
   const options = threads.filter(
-    (t) => !t.settledAt && !t.source.captainId && !p.roster.some((c) => c.captain === t.id),
+    (t) =>
+      !t.settledAt &&
+      !t.source.captainId &&
+      !t.source.linkedCaptain &&
+      !p.roster.some((c) => c.captain === t.id),
   );
   const picked = options.find((t) => t.id === id);
   const valid =
@@ -68,7 +72,8 @@ function CaptainControls({ environment }: { environment: string }) {
     p.roster.length < 100;
   const preview = threads.flatMap((t) => {
     const binding = captainBinding(p, t.source);
-    if ((!binding && !p.focus) || t.settledAt) return [];
+    const linked = t.source.linkedCaptain;
+    if (t.settledAt) return [];
     const healthy =
       binding &&
       threads.some(
@@ -78,7 +83,7 @@ function CaptainControls({ environment }: { environment: string }) {
           !c.settledAt &&
           c.source.status !== "failed",
       );
-    if (!healthy && !p.focus) return [];
+    if (!linked && !healthy && !p.focus) return [];
     const followUp = p.followUps?.find(
       (item) => item.thread === t.id && item.run === t.source.latestRunId,
     )?.action;
@@ -88,11 +93,12 @@ function CaptainControls({ environment }: { environment: string }) {
       isCaptain: t.id === binding?.captain,
       explicitReview: !!p.explicitReview,
       captainView:
-        binding && healthy
+        linked?.name ??
+        (binding && healthy
           ? binding.name
           : binding || t.source.captainId || t.source.tags?.some((tag) => tag.startsWith("owner:"))
             ? MISSING_VIEW
-            : QUIET_VIEW,
+            : QUIET_VIEW),
     });
     return [
       {

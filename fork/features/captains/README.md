@@ -6,13 +6,21 @@ One build supports staged activation and an immediate pause per server. The defa
 
 Choose one machine in **Settings → Labs → Captain management**. Turn on Peer mailbox and Automatic captains, then select Active. These controls can be changed without a restart. In Observe, expand **See placement reasons** for a preview. Turn off just Attention sidebar to restore the usual list while keeping deliveries.
 
-- **Automatic captains** registers the authenticated top-level launcher of a new local task on demand. A task in another project on the same machine is supported. Single launches can opt out with `notifyOnCompletion: false` and no captain. Bulk creation registers prompts on initial creation. Empty threads, nested workers, side chats, delegated tasks, remote workers and external clients retain their native behavior. Existing workers stay as they were.
+- **Automatic captains** registers the authenticated top-level launcher of a new task on demand. A task in another project on the same machine is supported. Single launches can opt out with `notifyOnCompletion: false` and no captain. Bulk creation registers prompts on initial creation. Empty threads, nested workers, side chats, delegated tasks, launches on peers without linked captain support and external clients retain their native behavior. Existing workers stay as they were.
 - **Only explicit PR requests** treats links as context. With the switch off, an open non-draft worker PR appears as Open PR. Planner links never trigger review. Use an action tag to ask for a decision.
 - **Fold quiet unassigned threads** includes ordinary conversations on the expandable quiet shelf. This is display only. Quiet captains appear in their own collapsible Planners section on desktop and web. Fold quiet linked threads applies the same view to machines without active routing. It never shares ownership or permissions across machines. Pin a conversation to keep it visible. No ownership or cleanup permission comes from a group or the shelf.
 - Registration happens after launch validation and before worker creation. If creation fails after registration, the planner can remain enrolled. Switch to Observe to remove it. Turning off automatic registration leaves existing relationships and delivery intact. Off pauses captain routing and restores ordinary T3 behavior.
 - For new automatically routed workers, terminal runs post a result card containing the worker ID, run ID and status. A retry or restart deduplicates by worker and run. The card's digest is its run ID for acknowledgment. This is separate from signed-off evidence. Read the worker, check what happened, and acknowledge the card. Mark a human action on the worker or on your own planner thread. Do not mark a linked PR for review merely because it exists.
 
 Under **See placement reasons**, select Test, Review, Decide, Merge or Unblock for a completed result. Automatic clears that follow-up. A new run supersedes it. The server holds automatic settlement while a follow-up is current or a worker has lost its captain. A replacement captain needs a fresh handle. Never reassign an old worker by editing its tags.
+
+## Launch on another machine
+
+Enable Active, Peer mailbox and Automatic captains on both servers. Use the existing T3 link to launch a top-level task with `environmentId`, `projectId`, a brief and a stable `clientRequestId`. The response names the captain when ownership is active. Set `notifyOnCompletion: false` without a captain to keep the launch independent. Older peers keep ordinary launch behavior. An explicit captain requires support at both ends.
+
+The originating server registers the planner and saves the launch ticket before sending. The receiving server records the link session, originating environment, thread and handle when creating the worker. Groups and tags alone grant no access. Each 30-second pass pulls terminal run metadata over that same link. Missed runs replay after downtime. Keep the original pairing intact. Revoking or replacing the link blocks access to its receipts.
+
+Use `t3_thread_list` with the worker's environment, `allProjects: true` and your captain handle to recover the remote roster. Pull the local mailbox, read the specific run with the card's `environmentId` and worker ID, then acknowledge it locally. The owner can request human action with `t3_thread_tag` on that machine. Remote results do not authorize cleanup. Linked workers require manual settlement until both servers can verify all release conditions. Existing threads remain independent.
 
 ## Run a pilot
 

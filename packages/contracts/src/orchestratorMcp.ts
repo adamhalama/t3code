@@ -439,6 +439,7 @@ export const clampedPositiveInt = (maximum: number) =>
   );
 
 export const OrchestratorMcpThreadListInput = Schema.Struct({
+  captainResultsFor: Schema.optionalKey(EnvironmentId),
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
   allProjects: Schema.optional(Schema.Boolean),
@@ -555,7 +556,20 @@ export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFie
 );
 export type OrchestratorMcpThreadListRow = typeof OrchestratorMcpThreadListRow.Type;
 
+// fork: only the originating authenticated link can pull these receipts.
+export const LinkedCaptainResult = Schema.Struct({
+  ticket: OrchestratorMcpClientRequestId,
+  worker: ThreadId,
+  captain: ThreadId,
+  run: RunId,
+  status: Schema.Literals(["completed", "failed", "interrupted", "cancelled"]),
+});
+export type LinkedCaptainResult = typeof LinkedCaptainResult.Type;
+
 export const OrchestratorMcpThreadListResult = Schema.Struct({
+  captainResults: Schema.optionalKey(
+    Schema.Array(LinkedCaptainResult).check(Schema.isMaxLength(100)),
+  ),
   /** null with `allProjects`. */
   projectId: Schema.NullOr(ProjectId),
   currentThreadId: Schema.NullOr(ThreadId),

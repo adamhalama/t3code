@@ -30,6 +30,7 @@ import {
   dispatchFailure,
   newCommandId,
   readCaller,
+  assertSendableThread,
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
@@ -489,10 +490,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const runId = yield* required(input.queuedRunId, "queuedRunId");
+        const { threads, projection, caller, scope } = yield* readThread(input.threadId);
+        yield* assertSendableThread(projection.thread, caller?.id, scope.client);
         switch (input.action) {
           case "edit": {
             const text = yield* required(input.text, "text");
-            const { threads, projection } = yield* readThread(input.threadId);
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
@@ -545,7 +547,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       if (
-        activeBinding(scope.captainConfig, projection.thread) &&
+        (projection.thread.linkedCaptain ||
+          activeBinding(scope.captainConfig, projection.thread)) &&
         (input.action === "settle" || input.action === "snooze" || input.action === "archive")
       )
         return yield* new OrchestratorMcpFailure({
@@ -644,11 +647,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }
       const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       if (
-        !activeBinding(scope.captainConfig, projection.thread) ||
-        (projection.thread.captainId !== caller?.id &&
-          !(projection.thread.id === caller?.id && input.tag.startsWith("action:"))) ||
-        !caller?.activeRunId ||
-        scope.thread?.subagent
+        projection.thread.linkedCaptain
+          ? !scope.captainConfig?.mailbox ||
+            scope.captainConfig.mode !== "active" ||
+            !Captain.ownsLinked(projection.thread, scope.client) ||
+            !input.tag.startsWith("action:")
+          : !activeBinding(scope.captainConfig, projection.thread) ||
+            (projection.thread.captainId !== caller?.id &&
+              !(projection.thread.id === caller?.id && input.tag.startsWith("action:"))) ||
+            !caller?.activeRunId ||
+            scope.thread?.subagent
       )
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -664,7 +672,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           tagged: input.action === "add",
           expectedUpdatedAt: DateTime.toUtc(expectedUpdatedAt.value),
         })
-        .pipe(Effect.provideService(Captain.TagActor, caller), Effect.mapError(dispatchFailure));
+        .pipe(
+          Effect.provideService(Captain.LinkedActor, scope.client),
+          Effect.provideService(Captain.TagActor, caller),
+          Effect.mapError(dispatchFailure),
+        );
       // The result carries the new updatedAt, so a second tag needs no fresh list.
       const shell = yield* threads
         .getThreadShell(projection.thread.id)

@@ -472,6 +472,49 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
+  it("keeps linked review actions visible without local captains or quiet folding", () => {
+    const { registry, threads, snapshotAtom, pilot } = makeHarness();
+    const quiet = threads.quietThreadShellsAtom;
+    const unmount = registry.mount(quiet);
+    try {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [
+          {
+            ...v2ThreadShell,
+            linkedCaptain: {
+              environmentId: remoteEnvironmentId,
+              threadId: ThreadId.make("owner"),
+              name: "remote",
+              ticket: "launch",
+            },
+            tags: ["action:test"],
+          },
+        ],
+      });
+      registry.set(pilot, {
+        ...DEFAULT_SERVER_SETTINGS,
+        captainPilot: {
+          ...DEFAULT_SERVER_SETTINGS.captainPilot,
+          mode: "active",
+          sidebar: true,
+          roster: [],
+          focus: false,
+        },
+      });
+      const row = registry.get(quiet).find((t) => t.id === v2ThreadShell.id);
+      expect(row?.captainView).toBe("remote");
+      expect(row?.isCaptain).toBeFalsy();
+      expect(row?.source.tags).toContain("action:test");
+      registry.set(pilot, DEFAULT_SERVER_SETTINGS);
+      expect(
+        registry.get(quiet).find((t) => t.id === v2ThreadShell.id)?.captainView,
+      ).toBeUndefined();
+    } finally {
+      unmount();
+    }
+  });
+
   it("rolls a side chat's questions and approvals up to its parent row", () => {
     const { registry, threads, snapshotAtom, pilot } = makeHarness();
     const root = v2ThreadShell;

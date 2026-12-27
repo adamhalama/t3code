@@ -16,7 +16,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import { assertSendableThread, assertTargetWithinLimits, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -32,6 +32,31 @@ const client: McpInvocationContext.McpInvocationScope = {
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
 };
+
+it.effect("allows only the linked owner to send messages, attachments or queue changes", () =>
+  Effect.gen(function* () {
+    const senderThread = {
+      environmentId: client.environmentId,
+      threadId: ThreadId.make("captain"),
+      title: "Owner",
+    };
+    const owner = { ...claudeCode, linked: true, senderThread };
+    const target = {
+      ...liveThreadShell(bareId, { runtimeMode: "full-access" }),
+      linkOrigin: claudeCode,
+      linkedCaptain: { ...senderThread, name: "owner", ticket: "launch" },
+    };
+    yield* assertSendableThread(target, undefined, owner);
+    for (const other of [
+      undefined,
+      { ...owner, sessionId: "new" },
+      { ...owner, senderThread: { ...senderThread, threadId: ThreadId.make("other") } },
+    ]) {
+      const error = yield* assertSendableThread(target, undefined, other).pipe(Effect.flip);
+      expect(error.code).toBe("capability_denied");
+    }
+  }),
+);
 
 const linksHint =
   "Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";

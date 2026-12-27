@@ -21,6 +21,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 
+import * as Captain from "../orchestration-v2/CaptainPolicy.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { enrollLauncher } from "../mcp/captainEnrollment.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -114,6 +118,8 @@ const readNewestOrRetry = Effect.fn("PeerForwarding.readNewestOrRetry")(function
 });
 
 const make = Effect.gen(function* () {
+  const random = yield* SecureRandom.SecureRandom;
+  const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
@@ -191,6 +197,107 @@ const make = Effect.gen(function* () {
     if (typeof args.clientRequestId === "string") {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
     }
+    let expectedLinkedAt: string | undefined;
+    // Only the authenticated top-level thread can enroll. A forwarded tool argument
+    // never chooses a different captain. Save intent before sending, even if the reply is lost.
+    if (toolName === "t3_thread_launch" || toolName === "t3_thread_tag") {
+      const explicit = args.captain !== undefined;
+      const deny = new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "A live local captain and compatible linked mailbox are required.",
+      });
+      const eligible =
+        scope.thread &&
+        !scope.thread.subagent &&
+        !scope.client &&
+        caller?.activeRunId &&
+        !caller.captainId &&
+        !caller.linkedCaptain &&
+        !caller.linkOrigin &&
+        !caller.lineage.parentThreadId &&
+        !caller.lineage.workflowStep &&
+        !caller.delegatedFrom &&
+        !caller.settledAt;
+      if (toolName === "t3_thread_tag") {
+        if (
+          !eligible ||
+          !caller ||
+          scope.captainConfig?.mode !== "active" ||
+          !scope.captainConfig.mailbox ||
+          !scope.captainConfig.roster.some(
+            (c) => c.captain === caller.id && c.project === caller.projectId,
+          ) ||
+          typeof args.tag !== "string" ||
+          !args.tag.startsWith("action:")
+        )
+          return yield* deny;
+      } else if (
+        eligible &&
+        caller &&
+        Captain.acceptsLinked(scope.captainConfig) &&
+        !args.scratch &&
+        !args.workflowRun &&
+        !args.delegatedFrom &&
+        typeof args.message === "string" &&
+        args.message.trim() &&
+        (explicit || args.notifyOnCompletion !== false)
+      ) {
+        const link = yield* links.get(environmentId).pipe(Effect.mapError(linkStorageFailure));
+        if (Option.isNone(link)) return yield* deny;
+        const pairedAt = DateTime.formatIso(link.value.linkedAt);
+        expectedLinkedAt = pairedAt;
+        const capabilities = yield* peers.call({
+          expectedLinkedAt,
+          environmentId,
+          tool: "t3_environment_read",
+          arguments: {},
+          limits,
+          success: Schema.Struct({ linkedCaptains: Schema.optionalKey(Schema.Boolean) }),
+        });
+        if (capabilities.linkedCaptains) {
+          if (Option.isNone(settings)) return yield* deny;
+          const enrolled = yield* enrollLauncher(
+            caller.id,
+            caller.projectId,
+            scope.environmentId,
+            settings.value,
+          ).pipe(Effect.provideService(Digest.Digest, crypto));
+          if (explicit && args.captain !== enrolled.name) return yield* deny;
+          const ticket =
+            typeof args.clientRequestId === "string"
+              ? args.clientRequestId
+              : yield* scopedRequestId(scope.requestNamespace, yield* random.uuidV4());
+          const policy = Captain.live(enrolled.pilot, scope.captainDatabase);
+          if (!policy || policy.env !== scope.environmentId) return yield* deny;
+          yield* Effect.try({
+            try: () =>
+              Captain.reserveLinkedLaunch(policy, environmentId, ticket, caller.id, pairedAt),
+            catch: () => deny,
+          });
+          args.clientRequestId = ticket;
+          args.captain = enrolled.name;
+        } else if (explicit) return yield* deny;
+      } else if (explicit) return yield* deny;
+    }
+    if (
+      toolName === "t3_thread_launch" &&
+      args.captain === undefined &&
+      typeof args.clientRequestId === "string"
+    ) {
+      const ticket = args.clientRequestId;
+      const conflict = new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Cannot verify this request as independent. Check the original worker before launching again.",
+      });
+      if (
+        yield* Effect.try({
+          try: () => Captain.hasLinkedLaunch(scope.captainDatabase, environmentId, ticket),
+          catch: () => conflict,
+        })
+      )
+        return yield* conflict;
+    }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
       caller === undefined
@@ -203,6 +310,7 @@ const make = Effect.gen(function* () {
     return yield* peers.call({
       environmentId,
       tool: toolName,
+      expectedLinkedAt,
       questionCursor,
       arguments: args,
       limits,

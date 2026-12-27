@@ -315,6 +315,10 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         environmentId: descriptor.environmentId,
         label: descriptor.label,
         serverVersion: descriptor.serverVersion,
+        linkedCaptains:
+          current.captainPilot.mode === "active" &&
+          current.captainPilot.automatic === true &&
+          current.captainPilot.mailbox,
         platform: descriptor.platform,
         preferences: preferences(current),
         machine: yield* machine,

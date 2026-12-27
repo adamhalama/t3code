@@ -42,6 +42,7 @@ export class PeerMcpClient extends Context.Service<
     /** Calls `tool` on the peer and decodes its structured result with `success`. */
     readonly call: <S extends Schema.Decoder<unknown>>(input: {
       readonly environmentId: EnvironmentId;
+      readonly expectedLinkedAt?: string | undefined;
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
@@ -249,6 +250,14 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      if (
+        input.expectedLinkedAt !== undefined &&
+        DateTime.formatIso(resolved.link.linkedAt) !== input.expectedLinkedAt
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "The pairing changed. Check the original worker before launching again.",
+        });
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -272,7 +281,7 @@ const make = Effect.gen(function* () {
           `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
         ),
       };
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
+      const sessionKey = `${input.environmentId} ${DateTime.formatIso(resolved.link.linkedAt)} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,

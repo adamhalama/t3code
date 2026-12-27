@@ -35,6 +35,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
+import { ownsLinked } from "../orchestration-v2/CaptainPolicy.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const delegatedTaskPrefix = "thread:delegated-task:";
@@ -266,21 +267,32 @@ export const assertTargetWithinLimits = (
 
 /** Sends refuse provider-run subagents before any dispatch or claim, so the refusal can name the parent. */
 export const assertSendableThread = (
-  target: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "creationSource">,
+  target: Pick<
+    OrchestrationV2ThreadShell,
+    "id" | "lineage" | "creationSource" | "linkedCaptain" | "linkOrigin"
+  >,
   callerId: ThreadId | undefined,
+  client: McpInvocationContext.McpClientCaller | undefined,
 ) =>
-  isProviderNativeSubagentThread(target)
+  target.linkedCaptain && !ownsLinked(target, client)
     ? Effect.fail(
         new OrchestratorMcpFailure({
-          code: "thread_not_sendable",
-          message: orchestratorMcpReadOnlySubagentSend({
-            threadId: target.id,
-            parentThreadId: target.lineage.parentThreadId,
-            callerIsParent: callerId === target.lineage.parentThreadId,
-          }),
+          code: "capability_denied",
+          message: "Only the linked owner may direct this worker.",
         }),
       )
-    : Effect.void;
+    : isProviderNativeSubagentThread(target)
+      ? Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "thread_not_sendable",
+            message: orchestratorMcpReadOnlySubagentSend({
+              threadId: target.id,
+              parentThreadId: target.lineage.parentThreadId,
+              callerIsParent: callerId === target.lineage.parentThreadId,
+            }),
+          }),
+        )
+      : Effect.void;
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (

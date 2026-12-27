@@ -1,4 +1,4 @@
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { LinkedCaptain, OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous lookup next to the SQLite file.
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Path local to this SQLite boundary.
@@ -32,6 +32,39 @@ export function live(
     projects: Object.fromEntries(pilot.roster.map((row) => [row.name, row])),
   };
 }
+export const acceptsLinked = (p: CaptainPilot | undefined) =>
+  p?.mode === "active" && p.mailbox && p.automatic === true;
+export const LinkedOwner = Context.Reference<LinkedCaptain | undefined>("t3/captain/linkedOwner", {
+  defaultValue: () => undefined,
+});
+export const sameLinkedOwner = (a?: LinkedCaptain, b?: LinkedCaptain) =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.name === b.name &&
+    a.threadId === b.threadId &&
+    a.ticket === b.ticket &&
+    a.environmentId === b.environmentId);
+type LinkActor = {
+  sessionId: string;
+  linked?: boolean | undefined;
+  senderThread?: { environmentId: string; threadId: string } | undefined;
+};
+export const LinkedActor = Context.Reference<LinkActor | undefined>("t3/captain/linkedActor", {
+  defaultValue: () => undefined,
+});
+export const ownsLinked = (
+  target: {
+    linkedCaptain?: LinkedCaptain | undefined;
+    linkOrigin?: { sessionId: string } | undefined;
+  },
+  actor?: LinkActor,
+) =>
+  !!target.linkedCaptain &&
+  actor?.linked === true &&
+  target.linkOrigin?.sessionId === actor.sessionId &&
+  actor.senderThread?.environmentId === target.linkedCaptain.environmentId &&
+  actor.senderThread.threadId === target.linkedCaptain.threadId;
 export const ReturnMail = Context.Reference<boolean>("t3/captain/return", {
   defaultValue: () => false,
 });
@@ -101,6 +134,38 @@ export function transaction<T>(p: Policy, body: (db: NodeSqlite.DatabaseSync) =>
   const result = body(db);
   db.exec("COMMIT");
   return result;
+}
+
+// Even while Off, never retry an enrolled launch as an independent worker.
+export function hasLinkedLaunch(database: string | undefined, environment: string, ticket: string) {
+  if (!database || !NodeFS.existsSync(database)) return false;
+  using db = new NodeSqlite.DatabaseSync(database, { readOnly: true, timeout: 250 });
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='linked_launch'").get())
+    return false;
+  return !!db
+    .prepare("SELECT 1 FROM linked_launch WHERE environment=? AND ticket=?")
+    .get(environment, ticket);
+}
+
+export function reserveLinkedLaunch(
+  p: Policy,
+  environment: string,
+  ticket: string,
+  captain: string,
+  pairedAt: string,
+) {
+  transaction(p, (db) => {
+    db.prepare(
+      "INSERT OR IGNORE INTO linked_launch(environment,ticket,captain,paired_at) VALUES(?,?,?,?)",
+    ).run(environment, ticket, captain, pairedAt);
+    const saved = db
+      .prepare("SELECT captain,paired_at FROM linked_launch WHERE environment=? AND ticket=?")
+      .get(environment, ticket);
+    requirePolicy(
+      saved?.captain === captain && saved.paired_at === pairedAt,
+      "Conflicting linked launch.",
+    );
+  });
 }
 
 export function authorizeTag(

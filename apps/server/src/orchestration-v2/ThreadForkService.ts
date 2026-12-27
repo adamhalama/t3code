@@ -109,6 +109,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegatedFrom: _delegatedFrom,
         launchedFrom: _launchedFrom,
         captainId: _captainId,
+        linkedCaptain: _linkedCaptain,
         captainTagsChangedAtMs: _review,
         workflowRun: _workflowRun,
         handoff: _handoff,
@@ -122,7 +123,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
-        ...(_captainId && inherited.tags
+        ...((_captainId || _linkedCaptain) && inherited.tags
           ? { tags: inherited.tags.filter((tag) => !hasCaptainPrefix(tag)) }
           : {}),
         ...(input.group === undefined ? {} : { group: input.group }),

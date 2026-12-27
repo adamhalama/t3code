@@ -111,12 +111,14 @@ export const PILOT_OFF: CaptainPilot = {
 };
 export type CaptainBinding = CaptainPilot["roster"][number];
 export type PilotThread = {
+  linkedCaptain?: unknown;
   id: string;
   projectId: string;
   captainId?: string | undefined;
   tags?: readonly string[] | undefined;
 };
 export function captainBinding(p: CaptainPilot | undefined, t: PilotThread) {
+  if (t.linkedCaptain) return undefined;
   return p?.roster.find(
     (r) =>
       (r.project === t.projectId && r.captain === t.id) ||

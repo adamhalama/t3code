@@ -26,6 +26,9 @@ export function bootstrap(db: NodeSqlite.DatabaseSync, config: CaptainPilot, env
           (m.id='reply/'||r.id and m.recipient=r.sender and r.state='answered')
           left join objective o on o.id=r.objective and o.lead=r.sender and o.topic=r.topic
           where r.objective is null or o.state='active';
+      create table if not exists linked_launch(environment text, ticket text, captain text not null,
+        paired_at text not null, worker text, primary key(environment,ticket), unique(environment,worker));
+      create table if not exists linked_result(id text primary key, environment text not null, worker text not null);
       create table if not exists worker_result(id text primary key, recipient text not null,
         worker text not null, run text not null, status text not null, unique(worker,run));
       create view if not exists captain_inbox as

@@ -419,11 +419,30 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
+      const sender = scope.client?.linked ? scope.client.senderThread : undefined;
+      const linkedCaptain =
+        sender &&
+        input.captain &&
+        input.clientRequestId &&
+        linkOrigin &&
+        Captain.acceptsLinked(scope.captainConfig) &&
+        input.message?.trim() &&
+        !input.scratch &&
+        !input.workflowRun &&
+        !input.delegatedFrom &&
+        !scope.thread
+          ? {
+              environmentId: sender.environmentId,
+              threadId: sender.threadId,
+              name: input.captain,
+              ticket: input.clientRequestId,
+            }
+          : undefined;
       const policy =
-        input.captain === undefined
+        linkedCaptain || input.captain === undefined
           ? undefined
           : Captain.live(scope.captainConfig, scope.captainDatabase);
-      if (input.captain !== undefined && !policy)
+      if (input.captain !== undefined && !policy && !linkedCaptain)
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Captain management is off.",
@@ -479,12 +498,14 @@ const launchesThread = McpToolAccess.startsThreads(
       if (
         launched &&
         replaying &&
-        (input.captain
-          ? launched.captainId !== caller?.id || !launched.tags?.includes("owner:" + input.captain)
-          : launched.captainId !== undefined &&
-            (launched.captainId !== caller?.id ||
-              input.notifyOnCompletion === false ||
-              !launched.tags?.includes("captain:return")))
+        (!Captain.sameLinkedOwner(launched.linkedCaptain, linkedCaptain) ||
+          (input.captain && !linkedCaptain
+            ? launched.captainId !== caller?.id ||
+              !launched.tags?.includes("owner:" + input.captain)
+            : launched.captainId !== undefined &&
+              (launched.captainId !== caller?.id ||
+                input.notifyOnCompletion === false ||
+                !launched.tags?.includes("captain:return"))))
       )
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -723,7 +744,7 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
-      let captain = input.captain;
+      let captain = linkedCaptain ? undefined : input.captain;
       let returnMail = !!(captain && scope.captainConfig?.automatic && scope.captainConfig.mailbox);
       if (replaying && launched) {
         returnMail = !!launched.captainId && !!launched.tags?.includes("captain:return");
@@ -739,6 +760,7 @@ const launchesThread = McpToolAccess.startsThreads(
         !scope.client &&
         caller?.activeRunId &&
         !caller.captainId &&
+        !caller.linkedCaptain &&
         !caller.lineage.parentThreadId &&
         !caller.delegatedFrom &&
         !caller.lineage.workflowStep &&
@@ -812,6 +834,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? {}
           : { workflowRun: input.workflowRun }),
       }).pipe(
+        Effect.provideService(Captain.LinkedOwner, linkedCaptain),
         Effect.provideService(Captain.TagActor, caller),
         Effect.provideService(Captain.ReturnMail, returnMail),
         Effect.mapError((error) => {
@@ -864,9 +887,9 @@ const launchesThread = McpToolAccess.startsThreads(
         link,
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
-        ...(returnMail
+        ...(returnMail || linkedCaptain
           ? {
-              captain,
+              captain: linkedCaptain?.name ?? captain,
               delivery:
                 "Worker results go to t3_captain_mail. Pull at a natural break, read the worker, then ack. Use t3_thread_tag on the worker for human actions.",
             }
@@ -886,7 +909,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+        if (
+          !launched.captain &&
+          input.notifyOnCompletion === true &&
+          caller !== undefined &&
+          launched.runId !== null
+        )
           yield* notifyWhenLaunchEnds(
             {
               callerId: caller.id,

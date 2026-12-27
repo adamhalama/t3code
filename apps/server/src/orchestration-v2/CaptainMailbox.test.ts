@@ -58,6 +58,48 @@ describe("Captain pilot", () => {
       { card: { run: "run:2", status: "failed" } },
     ]);
   });
+  it("validates the launch ticket and keeps duplicate worker and run IDs separate across machines", () => {
+    using f = fixture();
+    const local = { captain: "src", worker: "worker", run: "done", status: "completed" };
+    Captain.reserveLinkedLaunch(f.policy, "box", "ticket", "src", "original");
+    Captain.reserveLinkedLaunch(f.policy, "box", "ticket", "src", "original");
+    expect(() => Captain.reserveLinkedLaunch(f.policy, "box", "ticket", "src", "new")).toThrow(
+      /Conflicting/,
+    );
+    expect(() => Captain.reserveLinkedLaunch(f.policy, "box", "ticket", "atl", "original")).toThrow(
+      /Conflicting/,
+    );
+    const remote = { ...local, remote: { environment: "box", ticket: "ticket" } };
+    deliverWorkerResults(
+      f.policy,
+      [
+        { ...remote, captain: "atl" },
+        { ...remote, remote: { environment: "unknown", ticket: "ticket" } },
+        local,
+        remote,
+      ],
+      1,
+    );
+    deliverWorkerResults({ ...f.policy }, [remote, { ...remote, worker: "swapped" }], 2);
+    expect(f.call(atlas, { action: "pull" })).toEqual([]);
+    const items = f.call(source, { action: "pull" }, 3);
+    expect(items).toHaveLength(2);
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        card: expect.objectContaining({ worker: "worker", environmentId: "box", run: "done" }),
+      }),
+    );
+    const request = "worker:19:linked:3:box:worker:done";
+    expect(
+      f.call(
+        source,
+        { action: "ack", request, claim: 1, digest: "done", text: "checked remote result" },
+        4,
+      ),
+    ).toEqual({ recorded: true });
+    deliverWorkerResults(f.policy, [remote], 5);
+    expect(f.call(source, { action: "pull" }, 6)).toHaveLength(1);
+  });
   it("only lets the real launcher manage a cross-project worker and flag its own decisions", () => {
     using f = fixture();
     const caller = { id: "src", projectId: "s" };

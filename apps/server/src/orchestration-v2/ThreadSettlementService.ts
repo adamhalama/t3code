@@ -1,3 +1,7 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpThreadListResult } from "@t3tools/contracts/orchestratorMcp";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import { activeBinding, hasCaptainPrefix } from "@t3tools/contracts/threadTags";
 import {
   backgroundWorkHoldsCompletion,
@@ -250,6 +254,7 @@ export function isAutoSettlementCandidate(
   nowMs: number,
   captain = false,
 ): boolean {
+  if (thread.linkedCaptain) return false;
   if (captain && (!captainMaySettle(thread) || isSnoozed(thread, nowMs))) return false;
   if (thread.archivedAt !== null || thread.settledOverride === "settled") return false;
   if (
@@ -417,7 +422,68 @@ function autoSettlementSettingsKey(
   ]);
 }
 
+// Pull metadata over the existing one-way link. No callbacks or second pairing.
+// Only poll destinations for which we recorded an outbound launch.
+const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(function* (
+  settings: ServerSettings.ServerSettingsService["Service"],
+  peer: PeerMcpClient.PeerMcpClient["Service"],
+) {
+  const pilot = (yield* settings.getSettings).captainPilot;
+  if (!pilot.mailbox || pilot.mode !== "active" || !pilot.roster.length) return;
+  const policy = Captain.live(pilot, settings.captainDatabase);
+  if (!policy) return;
+  const targets = Captain.transaction(policy, (db) =>
+    db.prepare("SELECT DISTINCT environment,captain,paired_at FROM linked_launch").all(),
+  );
+  const destinations = new Map(
+    targets
+      .filter((row) => pilot.roster.some((c) => c.captain === row.captain))
+      .map(
+        (row) =>
+          [
+            JSON.stringify([row.environment, row.paired_at]),
+            { environment: String(row.environment), expectedLinkedAt: String(row.paired_at) },
+          ] as const,
+      ),
+  );
+  yield* Effect.forEach(
+    destinations.values(),
+    ({ environment, expectedLinkedAt }) =>
+      Effect.gen(function* () {
+        let cursor = 0;
+        while (true) {
+          const reply = yield* peer
+            .call({
+              environmentId: EnvironmentId.make(environment),
+              expectedLinkedAt,
+              tool: "t3_thread_list",
+              arguments: { allProjects: true, captainResultsFor: policy.env, cursor },
+              limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+              success: OrchestratorMcpThreadListResult,
+            })
+            .pipe(Effect.timeout("30 seconds"));
+          if (!reply.captainResults?.length) return;
+          const current = (yield* settings.getSettings).captainPilot;
+          if (!current.mailbox || current.mode !== "active") return;
+          const live = Captain.live(current, settings.captainDatabase);
+          if (!live || live.env !== policy.env) return;
+          deliverWorkerResults(
+            live,
+            reply.captainResults.map((r) => ({ ...r, remote: { environment, ticket: r.ticket } })),
+            DateTime.toEpochMillis(yield* DateTime.now) / 1000,
+          );
+          if (reply.nextCursor === null || reply.nextCursor !== cursor + 100) return;
+          cursor = reply.nextCursor;
+        }
+      }).pipe(
+        Effect.catch(() => Effect.logDebug("Linked captain receipts deferred", { environment })),
+      ),
+    { concurrency: 2, discard: true },
+  );
+});
 export const make = Effect.gen(function* () {
+  const peer = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
+  const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -1319,6 +1385,17 @@ export const make = Effect.gen(function* () {
   const start: ThreadSettlementServiceV2["Service"]["start"] = Effect.fn(
     "ThreadSettlementServiceV2.start",
   )(function* () {
+    if (Option.isSome(peer) && Option.isSome(links) && links.value.disabled === undefined)
+      yield* forkParked(
+        reconcileLinked(settingsService, peer.value).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () => Effect.logWarning("Linked mailbox reconciliation deferred."),
+          ),
+          Effect.repeat(Schedule.spaced("30 seconds")),
+          Effect.asVoid,
+        ),
+      );
     yield* forkParked(
       checkMail.pipe(
         Effect.catchCauseIf(

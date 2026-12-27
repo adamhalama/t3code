@@ -198,8 +198,24 @@ export function mail(
                   "SELECT r.id AS request,r.sender,r.recipient,r.topic,r.question,r.reply,r.evidence AS digest,r.objective,t.output FROM request r JOIN topic t ON t.name=r.topic WHERE r.id=?",
                 )
                 .get(id);
+        const remote =
+          card && String(m.id).startsWith("result/")
+            ? db
+                .prepare("SELECT environment AS environmentId,worker FROM linked_result WHERE id=?")
+                .get(id)
+            : undefined;
         return {
-          ...(card ? { card } : {}),
+          ...(card
+            ? {
+                card: remote
+                  ? {
+                      ...card,
+                      ...remote,
+                      next: "Use environmentId with t3_thread_read for this run and t3_thread_tag for human actions, then ack here.",
+                    }
+                  : card,
+              }
+            : {}),
           id: m.id,
           claim: Number(m.claims) + Number(m.state === "open"),
         };
@@ -394,7 +410,11 @@ export function mail(
 
 // A notification identifies a committed run. It is not evidence or a settlement receipt.
 export type WorkerResult = { worker: string; captain: string; run: string; status: string };
-export function deliverWorkerResults(p: Policy, results: readonly WorkerResult[], now: number) {
+export function deliverWorkerResults(
+  p: Policy,
+  results: readonly (WorkerResult & { remote?: { environment: string; ticket: string } })[],
+  now: number,
+) {
   if (!p.pilot.mailbox || p.pilot.mode !== "active" || !results.length) return;
   transaction(p, (db) => {
     const insert = db.prepare(
@@ -402,9 +422,29 @@ export function deliverWorkerResults(p: Policy, results: readonly WorkerResult[]
     );
     for (const result of results) {
       const row = p.pilot.roster.find((c) => c.captain === result.captain);
-      if (!row || row.captain === result.worker) continue;
-      const key = "worker:" + result.worker.length + ":" + result.worker + ":" + result.run;
-      if (!insert.run(key, row.name, result.worker, result.run, result.status).changes) continue;
+      if (!row || (!result.remote && row.captain === result.worker)) continue;
+      let worker = result.worker;
+      if (result.remote) {
+        const { environment, ticket } = result.remote;
+        // Never accept a peer's choice of recipient. Bind a launch ticket to its first worker.
+        if (
+          !db
+            .prepare(
+              "UPDATE OR IGNORE linked_launch SET worker=? WHERE environment=? AND ticket=? AND captain=? AND (worker IS NULL OR worker=?)",
+            )
+            .run(worker, environment, ticket, row.captain, worker).changes
+        )
+          continue;
+        worker = "linked:" + environment.length + ":" + environment + ":" + worker;
+      }
+      const key = "worker:" + worker.length + ":" + worker + ":" + result.run;
+      if (!insert.run(key, row.name, worker, result.run, result.status).changes) continue;
+      if (result.remote)
+        db.prepare("INSERT INTO linked_result VALUES(?,?,?)").run(
+          key,
+          result.remote.environment,
+          result.worker,
+        );
       db.prepare(
         "INSERT INTO mail(id,recipient,kind,posted,state,available) VALUES(?,?,'result',?,'open',?)",
       ).run("result/" + key, row.name, now, now);

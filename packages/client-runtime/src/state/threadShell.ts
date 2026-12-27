@@ -526,6 +526,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<string> | null>;
   /** The environment's Thread groups setting. While off, its threads read as having no group. */
+  readonly localEnvironmentIdAtom?: Atom.Atom<EnvironmentId | null>;
   readonly pilotSettingsAtom?: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<import("@t3tools/contracts/settings").ServerSettings | null>;
@@ -604,9 +605,19 @@ export function createEnvironmentThreadShellAtoms(input: {
           return copy;
         });
       }
-      const pilot = input.pilotSettingsAtom
+      const own = input.pilotSettingsAtom
         ? get(input.pilotSettingsAtom(environmentId))?.captainPilot
         : undefined;
+      const local = input.localEnvironmentIdAtom && get(input.localEnvironmentIdAtom);
+      const host =
+        local && local !== environmentId && input.pilotSettingsAtom && own?.mode !== "active"
+          ? get(input.pilotSettingsAtom(local))?.captainPilot
+          : undefined;
+      // Linked machines without active routing may share a display preference, never a roster.
+      const pilot =
+        host?.mode === "active" && host.sidebar && host.focus && host.focusLinked
+          ? { ...host, roster: [] }
+          : own;
       if (pilot?.mode === "active" && pilot.sidebar && (pilot.roster.length || pilot.focus)) {
         const eligible = new Set(
           threads

@@ -93,6 +93,7 @@ function CaptainControls({ environment }: { environment: string }) {
     return [
       {
         ...placement,
+        planner: t.id === binding?.captain,
         id: t.id,
         title: t.title,
         pinned: !!t.pinnedAt,
@@ -120,6 +121,11 @@ function CaptainControls({ environment }: { environment: string }) {
       gt`Include older chats in the expandable quiet shelf. Pin any thread to keep it visible. No ownership or settlement changes.`,
     ],
     [
+      "focusLinked",
+      gt`Fold quiet linked threads`,
+      gt`With quiet folding on, also fold chats from linked machines without active captain routing. This only changes your view on this computer.`,
+    ],
+    [
       "mailbox",
       gt`Peer mailbox`,
       gt`Captains pull questions and replies at their own pace. Agent sends to a registered captain are blocked.`,
@@ -132,7 +138,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "sidebar",
       gt`Attention sidebar`,
-      gt`Put quiet enrolled work under Agent-managed. Turn this off to see all threads in their usual sections.`,
+      gt`Separate quiet planners from the work they manage. Turn this off to see all threads in their usual sections.`,
     ],
     [
       "settlement",
@@ -230,8 +236,10 @@ function CaptainControls({ environment }: { environment: string }) {
         >
           <div className="mt-1 text-sm">
             <T>
-              <Var>{preview.filter((t) => t.section === "managed").length}</Var> managed ·{" "}
-              <Var>{preview.filter((t) => t.section !== "managed").length}</Var> to inspect ·{" "}
+              <Var>{preview.filter((t) => t.section === "managed" && t.planner).length}</Var>{" "}
+              planners ·{" "}
+              <Var>{preview.filter((t) => t.section === "managed" && !t.planner).length}</Var> quiet
+              · <Var>{preview.filter((t) => t.section !== "managed").length}</Var> to inspect ·{" "}
               <Var>{preview.filter((t) => t.finished).length}</Var> signed off
             </T>
           </div>
@@ -252,7 +260,9 @@ function CaptainControls({ environment }: { environment: string }) {
                             ? gt`Working`
                             : row.section === "inspect"
                               ? gt`Inspect`
-                              : gt`Quiet`}{" "}
+                              : row.planner
+                                ? gt`Planners`
+                                : gt`Quiet`}{" "}
                     · {row.reason}
                   </span>
                 </div>

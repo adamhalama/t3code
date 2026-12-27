@@ -1810,6 +1810,7 @@ describe("captain attention sidebar", () => {
     using stack = new DisposableStack();
     for (const key of [
       "t3code:sidebar:collapsed-groups",
+      "t3code:sidebar:planners-expanded",
       "t3code:sidebar:managed-expanded",
       "t3code:sidebar:working-expanded",
       "t3code:sidebar:snoozed-expanded",
@@ -1870,6 +1871,10 @@ describe("captain attention sidebar", () => {
       needsReview,
       inspectUnassigned,
       inspectAmbiguous,
+      {
+        ...taggedThread("quiet-captain", "Quiet planner", [], { group: sharedGroup }),
+        isCaptain: true,
+      },
       managedOne,
       managedTwo,
       pinned,
@@ -1896,6 +1901,12 @@ describe("captain attention sidebar", () => {
     // Needs you and Inspect headings are visible with counts; Agent-managed is collapsed by default.
     await expect.element(screen.getByText("Needs you")).toBeVisible();
     await expect.element(screen.getByText("Inspect")).toBeVisible();
+    const planners = screen.getByTestId("sidebar-planners-shelf-toggle");
+    await expect.element(planners).toHaveAttribute("aria-expanded", "false");
+    expect(planners.element().textContent).toContain("Planners");
+    await planners.click();
+    await expect.element(screen.getByText("Quiet planner")).toBeVisible();
+    await planners.click();
     const managedToggle = screen.getByTestId("sidebar-managed-shelf-toggle");
     await expect.element(managedToggle).toHaveAttribute("aria-expanded", "false");
     expect(managedToggle.element().textContent).toContain("Agent-managed");

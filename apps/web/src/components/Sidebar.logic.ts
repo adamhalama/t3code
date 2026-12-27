@@ -203,7 +203,7 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 // Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
 
-export type SidebarSection = ThreadListSection | "inspect" | "managed";
+export type SidebarSection = ThreadListSection | "inspect" | "managed" | "planners";
 
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
 
@@ -212,6 +212,7 @@ export type SidebarListMarker =
   | "attention-header"
   | "active-placeholder"
   | "inspect-header"
+  | "planners-header"
   | "managed-header"
   | "settled-placeholder"
   | "pinned-divider"
@@ -254,6 +255,7 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     if (item.kind !== "marker") continue;
     if (item.marker === "pinned-divider") section = "active";
     else if (item.marker === "inspect-header") section = "inspect";
+    else if (item.marker === "planners-header") section = "planners";
     else if (item.marker === "managed-header") section = "managed";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
@@ -330,8 +332,15 @@ export function resolveSidebarDropTarget(
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
   const section = sectionAtSidebarSlot(moved, at);
-  if (section === "working" || section === "managed" || section === "snoozed") return null;
-  if (active.section === "working" || active.section === "managed") return null;
+  if (
+    section === "working" ||
+    section === "planners" ||
+    section === "managed" ||
+    section === "snoozed"
+  )
+    return null;
+  if (active.section === "working" || active.section === "planners" || active.section === "managed")
+    return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
   if (
     (active.section === "active" && section === "inspect") ||
@@ -352,6 +361,7 @@ export function resolveSidebarDropTarget(
       if (item.marker === "pinned-divider") currentSection = "active";
       else if (item.marker === "inspect-header") currentSection = "inspect";
       else if (
+        item.marker === "planners-header" ||
         item.marker === "managed-header" ||
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
@@ -501,8 +511,10 @@ export function resolveSidebarDropVerb(
     to === null ||
     to === from ||
     from === "working" ||
+    from === "planners" ||
     from === "managed" ||
     to === "working" ||
+    to === "planners" ||
     to === "managed" ||
     to === "snoozed"
   )
@@ -640,7 +652,12 @@ export function planSidebarThreadDrop(input: {
   } = input;
   // An unpinned member of a pinned group has a section other than its row's. Without this, a
   // drop back on its own place would pin it.
-  if (activeSection === "working" || activeSection === "managed" || target.stays)
+  if (
+    activeSection === "working" ||
+    activeSection === "planners" ||
+    activeSection === "managed" ||
+    target.stays
+  )
     return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };

@@ -73,6 +73,7 @@ export const CaptainPilot = Schema.Struct({
   automatic: Schema.optionalKey(Schema.Boolean),
   explicitReview: Schema.optionalKey(Schema.Boolean),
   focus: Schema.optionalKey(Schema.Boolean),
+  focusLinked: Schema.optionalKey(Schema.Boolean),
   roster: Schema.Array(
     Schema.Struct({
       automatic: Schema.optionalKey(Schema.Boolean),

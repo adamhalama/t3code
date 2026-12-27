@@ -40,6 +40,7 @@ const otherProjectId = ProjectId.make("other-project");
 
 function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
   const pilot = Atom.make(DEFAULT_SERVER_SETTINGS);
+  const remoteSettings = Atom.make(DEFAULT_SERVER_SETTINGS);
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentConnectionPhase>("connected"),
   );
@@ -92,13 +93,39 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       shellStateAtom,
       threadFamilyAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
-      pilotSettingsAtom: () => pilot,
+      localEnvironmentIdAtom: Atom.make(environmentId),
+      pilotSettingsAtom: (id) => (id === environmentId ? pilot : remoteSettings),
       threadGroupsEnabledAtom,
     }),
   };
 }
 
 describe("v2 thread shell lists", () => {
+  it("can fold linked quiet rows without sharing a local captain identity", () => {
+    const { registry, threads, pilot } = makeHarness([environmentId, remoteEnvironmentId]);
+    const root = v2ShellSnapshot.threads[0]!;
+    const quiet = threads.quietThreadShellsAtom;
+    const unmount = registry.mount(quiet);
+    const row = (id: EnvironmentId) =>
+      registry.get(quiet).find((t) => t.environmentId === id && t.id === root.id);
+    registry.set(pilot, {
+      ...DEFAULT_SERVER_SETTINGS,
+      captainPilot: {
+        ...DEFAULT_SERVER_SETTINGS.captainPilot,
+        mode: "active",
+        sidebar: true,
+        focus: true,
+        focusLinked: true,
+        roster: [{ name: "alpha", project: root.projectId, captain: root.id }],
+      },
+    });
+    expect(row(environmentId)?.isCaptain).toBe(true);
+    expect(row(remoteEnvironmentId)?.captainView).toBe("Unassigned");
+    expect(row(remoteEnvironmentId)?.isCaptain).toBe(false);
+    registry.set(pilot, DEFAULT_SERVER_SETTINGS);
+    expect(row(remoteEnvironmentId)?.captainView).toBeUndefined();
+    unmount();
+  });
   it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {
     const { registry, threads, snapshotAtom, threadGroupsEnabledAtom } = makeHarness([
       environmentId,

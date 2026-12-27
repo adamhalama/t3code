@@ -10,6 +10,7 @@ export type CaptainPlacementSection = CaptainPlacementResult["section"];
 export interface CaptainActivePartition<T extends EnvironmentThreadShell> {
   readonly attentionThreads: readonly T[];
   readonly inspectThreads: readonly T[];
+  readonly plannerThreads: readonly T[];
   readonly managedThreads: readonly T[];
   readonly reasonByThreadKey: ReadonlyMap<string, string>;
   readonly sectionByThreadKey: ReadonlyMap<string, CaptainPlacementSection>;
@@ -17,7 +18,7 @@ export interface CaptainActivePartition<T extends EnvironmentThreadShell> {
 
 /**
  * Splits active threads into Needs you (`attention`), Inspect (`inspect`), and
- * Agent-managed (`managed`) using the shared `captainPlacement` classifier while
+ * quiet planners and workers using the shared `captainPlacement` classifier while
  * preserving native grouping and order within each section.
  */
 export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell>(
@@ -25,6 +26,7 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
 ): CaptainActivePartition<T> {
   const attention: T[] = [];
   const inspect: T[] = [];
+  const planners: T[] = [];
   const managed: T[] = [];
   const reasonByThreadKey = new Map<string, string>();
   const sectionByThreadKey = new Map<string, CaptainPlacementSection>();
@@ -46,7 +48,8 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
         inspect.push(thread);
         break;
       case "managed":
-        managed.push(thread);
+        if (thread.isCaptain) planners.push(thread);
+        else managed.push(thread);
         break;
     }
   }
@@ -54,6 +57,7 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
   return {
     attentionThreads: adjacentGroupMembers(attention, true),
     inspectThreads: adjacentGroupMembers(inspect, true),
+    plannerThreads: planners,
     managedThreads: adjacentGroupMembers(managed, true),
     reasonByThreadKey,
     sectionByThreadKey,
@@ -144,7 +148,7 @@ export function resolveCaptainRowReason(input: {
     };
   }
 
-  if (input.section === "managed") {
+  if (input.section === "managed" || input.section === "planners") {
     return {
       label: reason,
       icon: null,

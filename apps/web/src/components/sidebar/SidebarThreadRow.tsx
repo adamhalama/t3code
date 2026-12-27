@@ -1163,9 +1163,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? gt({ context: "sidebar section" })`Needs you`
       : props.section === "inspect"
         ? gt({ context: "sidebar section" })`Inspect`
-        : props.section === "managed"
-          ? gt({ context: "sidebar section" })`Agent-managed`
-          : null;
+        : props.section === "planners"
+          ? gt({ context: "sidebar section" })`Planners`
+          : props.section === "managed"
+            ? gt({ context: "sidebar section" })`Agent-managed`
+            : null;
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",

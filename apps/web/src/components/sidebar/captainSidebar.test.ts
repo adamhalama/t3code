@@ -50,7 +50,8 @@ describe("partitionActiveThreadsByCaptain", () => {
     const orphan = { ...quiet, captainView: "Missing captain" };
     const ask = { ...quiet, hasPendingUserInput: true };
     const result = partitionActiveThreadsByCaptain([planner, worker, review, quiet, orphan, ask]);
-    expect(result.managedThreads).toEqual([planner, worker, quiet]);
+    expect(result.plannerThreads).toEqual([planner]);
+    expect(result.managedThreads).toEqual([worker, quiet]);
     expect(result.attentionThreads).toEqual([review, ask]);
     expect(result.inspectThreads).toEqual([orphan]);
   });

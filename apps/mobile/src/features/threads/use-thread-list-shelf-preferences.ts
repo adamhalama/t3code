@@ -83,6 +83,8 @@ export function useThreadListShelfPreferences() {
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
+    moveRunningPlannersToWorking:
+      loaded && preferencesResult.value.moveRunningPlannersToWorking === true,
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,

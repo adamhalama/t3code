@@ -276,6 +276,17 @@ export function WorkingSectionSettings() {
             void savePreferences({ workingShelfEnabled: value });
           }}
         />
+        <SettingsSwitchRow
+          icon="person.2"
+          label={gt`Move running planners to Working`}
+          value={
+            AsyncResult.isSuccess(preferences) &&
+            preferences.value.moveRunningPlannersToWorking === true
+          }
+          onValueChange={(value) => {
+            void savePreferences({ moveRunningPlannersToWorking: value });
+          }}
+        />
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         <T>

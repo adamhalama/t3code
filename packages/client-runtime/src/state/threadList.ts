@@ -11,7 +11,7 @@ import {
 
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
+import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import {
   isThreadWorking,
@@ -199,6 +199,7 @@ export type PartitionableThread = Pick<
   | "updatedAt"
   | "activeOrderKey"
 > & {
+  readonly isCaptain?: boolean | undefined;
   readonly captainView?: string | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "tags">;
 };
@@ -212,6 +213,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   /** Settled threads with queued offline outbox messages stay out of Settled. */
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
+  readonly moveRunningPlannersToWorking?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
@@ -235,6 +237,18 @@ export interface ThreadListPartition<T> {
   readonly settledThreads: readonly T[];
   readonly searchableThreads: readonly T[];
   readonly nextSnoozeWakeAt: string | null;
+}
+
+/** fork: An idle planner stays visible even when a delegated worker is still running. */
+export function belongsInWorking<T extends PartitionableThread>(
+  thread: T,
+  moveRunningPlannersToWorking = false,
+  checkWorking: (thread: T) => boolean = isThreadWorking,
+): boolean {
+  if (!thread.captainView) return !thread.group && checkWorking(thread);
+  if (thread.isCaptain && (!moveRunningPlannersToWorking || !threadRuntimeIsActive(thread.runtime)))
+    return false;
+  return checkWorking(thread) && captainPlacement(thread).section !== "attention";
 }
 
 export function partitionThreadList<T extends PartitionableThread>(
@@ -272,7 +286,6 @@ export function partitionThreadList<T extends PartitionableThread>(
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
     const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
     const isPinned = thread.pinnedAt != null;
-    const managed = !!thread.captainView;
     const section = resolveThreadListSection({
       snoozed: isSnoozed,
       settled: isSettled,
@@ -283,9 +296,7 @@ export function partitionThreadList<T extends PartitionableThread>(
         !isSettled &&
         !isPinned &&
         workingShelfEnabled &&
-        (!thread.group || managed === true) &&
-        checkWorking(thread) &&
-        (!managed || captainPlacement(thread).section !== "attention"),
+        belongsInWorking(thread, input.moveRunningPlannersToWorking, checkWorking),
     });
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }

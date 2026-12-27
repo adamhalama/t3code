@@ -181,6 +181,7 @@ export function useThreadList(input: {
   readonly shelfPreferencesLoaded: boolean;
   readonly toggledGroupKeys?: ReadonlySet<string>;
   readonly workingShelfEnabled: boolean;
+  readonly moveRunningPlannersToWorking?: boolean;
   readonly managedExpanded?: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
@@ -304,6 +305,7 @@ export function useThreadList(input: {
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
+        moveRunningPlannersToWorking: !!input.moveRunningPlannersToWorking,
         managedExpanded: !!input.managedExpanded,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
@@ -339,6 +341,7 @@ export function useThreadList(input: {
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,
+      input.moveRunningPlannersToWorking,
       input.managedExpanded,
       input.workingShelfExpanded,
       projectFolders,

@@ -1,4 +1,11 @@
 {
+  "7cd5703aefdb94f3": "Flytta aktiva planerare till Arbetar",
+  "54f976a115de8c43": "Planerare som inte är fästa återvänder när de är klara eller behöver dig. Avsnittet Arbetar måste vara aktiverat på den här enheten.",
+  "df5d9bf8be3ab545": "Återställ placeringen av aktiva planerare",
+  "1052ba0243458191": "Visa planerare ovanför de uppgifter de hanterar. Gå till Allmänt → Sidofält för att fälla ihop dem medan de arbetar.",
+  "45ae4fcb842c9794": "Planerare",
+  "0e964cf530d73169": "kapten uppmärksamhet sidofält dölj fäll ihop upptagna planerare",
+  "4b466bd03e0f6327": "Planerare",
   "aba00bc39c08e837": ["Redan tillagd på ", ["environments"]],
   "6b938dd7b55e7e27": ["Inte tillgänglig på ", ["environments"]],
   "a412efdadf33bfca": "Den här modellen stöder ljud. Du kan aktivera originalljud i röstinställningarna.",
@@ -25,26 +32,14 @@
   "f250716fa0e5d10e": "Fortsätt med kall cache",
   "04ca83f0ece0c533": ["Skriver ", ["tokens"], " till cachen igen"],
   "56ba5c6f9ff00611": "Komprimera först",
-  "c1999ce5df3e6603": [
-    "≈ ",
-    ["tokens"],
-    " en gång för komprimering, sedan ≈ ",
-    ["context"],
-    " i kontext"
-  ],
+  "c1999ce5df3e6603": ["≈ ", ["tokens"], " en gång för komprimering, sedan ≈ ", ["context"], " i kontext"],
   "76f507857702715c": ["sedan ", ["saving"], " mindre per meddelande"],
   "f2eb3f208fea4be1": "Starta en ny tråd",
   "4d5b155d21ddb789": ["Börjar med ≈ ", ["tokens"]],
   "c5135fe4e7abbd0c": "Lägg till modellens priser på sidan Användning för att se kostnader.",
   "884dd94d28186901": "Komprimera tråd",
   "d7a07253ec557a92": "Promptcachen har gått ut",
-  "0f1be53d6729c8dd": [
-    "Trådens promptcache gick ut för ",
-    ["elapsed"],
-    " sedan. Om du skickar nu skrivs alla ",
-    ["tokens"],
-    " kontexttoken till cachen igen."
-  ],
+  "0f1be53d6729c8dd": ["Trådens promptcache gick ut för ", ["elapsed"], " sedan. Om du skickar nu skrivs alla ", ["tokens"], " kontexttoken till cachen igen."],
   "702686f194689cec": "Fråga inte igen",
   "6613dec18998c6c2": "Skicka ändå",
   "4f46e7ff1e98cfd0": "Senaste trådar",
@@ -53,18 +48,7 @@
   "daf955b652f572d3": "Visa listan över senaste trådar",
   "00c99fdc8edfa7bf": "Dölj listan över senaste trådar",
   "ac29b0467dc525e8": "Senaste",
-  "bbf5c820814d0c9f": [
-    "Släpp ",
-    {
-      "t": "Kbd",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    },
-    " för att öppna"
-  ],
+  "bbf5c820814d0c9f": ["Släpp ", { "t": "Kbd", "i": 1, "c": { "i": 2, "v": "v" } }, " för att öppna"],
   "a400c4040bb2a105": "Godkännande",
   "84f46bbfb6d142e3": "Indata",
   "44b7c08477214aeb": "Begäran",

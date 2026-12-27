@@ -1,3 +1,6 @@
+import { belongsInWorking } from "@t3tools/client-runtime/state/thread-list";
+import { useMoveRunningPlannersToWorking } from "../../hooks/useMoveRunningPlannersToWorking";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, Var } from "gt-react";
@@ -73,6 +76,10 @@ function CaptainControls({ environment }: { environment: string }) {
     /^[a-z0-9][a-z0-9_-]{0,47}$/.test(name) &&
     !p.roster.some((c) => c.name === name) &&
     p.roster.length < 100;
+  const [moveRunningPlannersToWorking] = useMoveRunningPlannersToWorking();
+  const workingShelfEnabled = useClientSettings(
+    (s) => s.sidebarWorkingShelfEnabled && !s.boringSidebarEnabled,
+  );
   const preview = threads.flatMap((t) => {
     const binding = captainBinding(p, t.source);
     const linked = t.source.linkedCaptain;
@@ -90,7 +97,7 @@ function CaptainControls({ environment }: { environment: string }) {
     const followUp = p.followUps?.find(
       (item) => item.thread === t.id && item.run === t.source.latestRunId,
     )?.action;
-    const placement = captainPlacement({
+    const candidate = {
       ...t,
       followUp,
       isCaptain: t.id === binding?.captain,
@@ -102,7 +109,8 @@ function CaptainControls({ environment }: { environment: string }) {
           : binding || t.source.captainId || t.source.tags?.some((tag) => tag.startsWith("owner:"))
             ? MISSING_VIEW
             : QUIET_VIEW),
-    });
+    };
+    const placement = captainPlacement(candidate);
     return [
       {
         ...placement,
@@ -113,6 +121,7 @@ function CaptainControls({ environment }: { environment: string }) {
         title: t.title,
         pinned: !!t.pinnedAt,
         snoozed: !!t.snoozedUntil,
+        working: workingShelfEnabled && belongsInWorking(candidate, moveRunningPlannersToWorking),
         running: !!t.source.activeRunId,
         finished: !!t.source.captainId && captainRoster(t.source.tags ?? []).finished,
       },
@@ -153,7 +162,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "sidebar",
       gt`Attention sidebar`,
-      gt`Separate quiet planners from the work they manage. Turn this off to see all threads in their usual sections.`,
+      gt`Keep planners visible above the work they manage. To fold running planners, go to General → Sidebar.`,
     ],
     [
       "settlement",
@@ -331,7 +340,7 @@ function CaptainControls({ environment }: { environment: string }) {
                         ? gt`Snoozed`
                         : row.section === "attention"
                           ? gt`Needs you`
-                          : row.running
+                          : row.working
                             ? gt`Working`
                             : row.section === "inspect"
                               ? gt`Inspect`

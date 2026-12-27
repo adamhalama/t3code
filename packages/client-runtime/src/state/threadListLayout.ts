@@ -431,6 +431,12 @@ let sortSectionsReusingLast:
   | ReturnType<typeof createMemoizedSectionThreadSorters<EnvironmentThreadShell>>
   | undefined;
 
+function isManagedWorker(thread: EnvironmentThreadShell): boolean {
+  return (
+    !!thread.captainView && !thread.isCaptain && captainPlacement(thread).section === "managed"
+  );
+}
+
 export function getThreadListOrderedSection(input: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly section: "pinned" | "active";
@@ -444,12 +450,7 @@ export function getThreadListOrderedSection(input: {
     delegatedUnderParent: input.delegatedUnderParent,
   });
   const threads = visible.filter((thread) => {
-    if (
-      input.section === "active" &&
-      thread.captainView &&
-      captainPlacement(thread).section === "managed"
-    )
-      return false;
+    if (input.section === "active" && isManagedWorker(thread)) return false;
     const snoozed = effectiveSnoozed(thread, { now: input.now });
     const settled =
       thread.settledOverride === "settled" &&
@@ -1309,6 +1310,7 @@ export function buildThreadListItems(input: {
   readonly settledLimit?: number;
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
+  readonly moveRunningPlannersToWorking?: boolean;
   readonly managedExpanded?: boolean;
   readonly workingShelfExpanded?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
@@ -1352,6 +1354,7 @@ export function buildThreadListItems(input: {
     delegatedUnderParent: input.delegatedUnderParent,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
+    moveRunningPlannersToWorking: input.moveRunningPlannersToWorking,
     sortActiveBySend: projectFolders !== null,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
@@ -1417,9 +1420,7 @@ export function buildThreadListItems(input: {
   const orderedPinned = adjacentGroupMembers(
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
   );
-  const managed = partition.activeThreads.filter(
-    (t) => t.captainView && captainPlacement(t).section === "managed",
-  );
+  const managed = partition.activeThreads.filter(isManagedWorker);
   const managedSet = new Set(managed);
   const remaining = managed.length
     ? partition.activeThreads.filter((t) => !managedSet.has(t))

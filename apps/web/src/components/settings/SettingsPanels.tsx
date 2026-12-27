@@ -135,6 +135,7 @@ import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/loc
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { RunningPlannersSetting } from "./RunningPlannersSetting";
 import { RecentThreadsTimeoutSettingsRow } from "../../fork/recentThreads/RecentThreadsTimeoutSettingsRow"; // fork
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
@@ -1058,6 +1059,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        <RunningPlannersSetting />
         <RecentThreadsTimeoutSettingsRow /> {/* fork: Ctrl+Tab recent thread switcher */}
       </SettingsSection>
 

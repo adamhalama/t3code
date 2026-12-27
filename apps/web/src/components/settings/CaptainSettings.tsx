@@ -7,7 +7,11 @@ import {
   PILOT_OFF,
   type CaptainPilot,
 } from "@t3tools/contracts/threadTags";
-import { captainPlacement } from "@t3tools/client-runtime/state/captainPlacement";
+import {
+  captainPlacement,
+  MISSING_VIEW,
+  QUIET_VIEW,
+} from "@t3tools/client-runtime/state/captainPlacement";
 import { environmentThreadShells } from "~/state/threads";
 import { useProjects } from "~/state/entities";
 import { Button } from "../ui/button";
@@ -27,7 +31,7 @@ export function CaptainSettings() {
     <SettingsSection
       id="captain-management"
       title={gt`Captain management`}
-      description={gt`Choose a machine and register its planner threads. Only workers launched with their captain name join the roster.`}
+      description={gt`Try the rules on one machine. Groups organize threads and never grant ownership.`}
     >
       {target && target.settings.captainPilot ? (
         <CaptainControls key={target.environmentId} environment={target.environmentId} />
@@ -64,22 +68,57 @@ function CaptainControls({ environment }: { environment: string }) {
     p.roster.length < 100;
   const preview = threads.flatMap((t) => {
     const binding = captainBinding(p, t.source);
-    if (!binding || t.settledAt) return [];
+    if ((!binding && !p.focus) || t.settledAt) return [];
+    const healthy =
+      binding &&
+      threads.some(
+        (c) =>
+          c.id === binding.captain &&
+          c.projectId === binding.project &&
+          !c.settledAt &&
+          c.source.status !== "failed",
+      );
+    if (!healthy && !p.focus) return [];
     const placement = captainPlacement({
       ...t,
-      isCaptain: t.id === binding.captain,
-      captainView: binding.name,
+      isCaptain: t.id === binding?.captain,
+      explicitReview: !!p.explicitReview,
+      captainView:
+        binding && healthy
+          ? binding.name
+          : binding || t.source.captainId || t.source.tags?.some((tag) => tag.startsWith("owner:"))
+            ? MISSING_VIEW
+            : QUIET_VIEW,
     });
     return [
       {
         ...placement,
+        id: t.id,
         title: t.title,
+        pinned: !!t.pinnedAt,
+        snoozed: !!t.snoozedUntil,
+        running: !!t.source.activeRunId,
         finished: !!t.source.captainId && captainRoster(t.source.tags ?? []).finished,
       },
     ];
   });
   const active = p.mode === "active";
   const settings = [
+    [
+      "automatic",
+      gt`Automatic captains`,
+      gt`Register a local planner when it launches a worker with a task. Workers report by mailbox across projects on this machine. Turning this off stops new registrations and keeps existing ownership.`,
+    ],
+    [
+      "explicitReview",
+      gt`Only explicit PR requests`,
+      gt`A PR link alone stays quiet. Captains can request review, testing or a merge. When off, open non-draft PRs appear on workers. Planner links never request review by themselves.`,
+    ],
+    [
+      "focus",
+      gt`Fold quiet unassigned threads`,
+      gt`Include older chats in the expandable quiet shelf. Pin any thread to keep it visible. No ownership or settlement changes.`,
+    ],
     [
       "mailbox",
       gt`Peer mailbox`,
@@ -116,7 +155,7 @@ function CaptainControls({ environment }: { environment: string }) {
           >
             <option value="off">{gt`Off`}</option>
             <option value="observe">{gt`Observe`}</option>
-            <option value="active" disabled={!p.roster.length}>{gt`Active`}</option>
+            <option value="active" disabled={!p.roster.length && !p.automatic}>{gt`Active`}</option>
           </select>
         }
       />
@@ -128,6 +167,7 @@ function CaptainControls({ environment }: { environment: string }) {
           {p.roster.map((c) => (
             <div key={c.captain} className="flex items-center gap-3">
               <strong>{c.name}</strong>
+              {c.automatic && <span>{gt`Automatic`}</span>}
               <span className="truncate">
                 {threads.find((t) => t.id === c.captain)?.title ?? gt`Unavailable`}
               </span>
@@ -195,6 +235,30 @@ function CaptainControls({ environment }: { environment: string }) {
               <Var>{preview.filter((t) => t.finished).length}</Var> signed off
             </T>
           </div>
+          <details className="mt-2 text-sm">
+            <summary className="cursor-pointer">{gt`See placement reasons`}</summary>
+            <div className="mt-2 max-h-64 overflow-auto">
+              {preview.map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 border-t py-1">
+                  <span className="min-w-0 break-words">{row.title}</span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {row.pinned
+                      ? gt`Pinned`
+                      : row.snoozed
+                        ? gt`Snoozed`
+                        : row.section === "attention"
+                          ? gt`Needs you`
+                          : row.running
+                            ? gt`Working`
+                            : row.section === "inspect"
+                              ? gt`Inspect`
+                              : gt`Quiet`}{" "}
+                    · {row.reason}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </details>
         </SettingsRow>
       )}
       {settings.map(([key, title, description]) => (
@@ -206,12 +270,16 @@ function CaptainControls({ environment }: { environment: string }) {
           control={
             <Switch
               aria-label={title}
-              checked={p[key]}
-              disabled={!active || ((key === "reminders" || key === "settlement") && !p.mailbox)}
+              checked={!!p[key]}
+              disabled={
+                (key === "reminders" || key === "automatic" || key === "settlement") && !p.mailbox
+              }
               onCheckedChange={(v) =>
                 set({
                   [key]: Boolean(v),
-                  ...(key === "mailbox" && !v ? { settlement: false, reminders: false } : {}),
+                  ...(key === "mailbox" && !v
+                    ? { settlement: false, reminders: false, automatic: false }
+                    : {}),
                 })
               }
             />

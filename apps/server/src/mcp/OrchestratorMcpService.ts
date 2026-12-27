@@ -1,5 +1,7 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
+import { enrollLauncher } from "./captainEnrollment.ts";
+import * as Captain from "../orchestration-v2/CaptainPolicy.ts";
 import { activeBinding } from "@t3tools/contracts/threadTags";
 
 import {
@@ -4075,9 +4077,49 @@ const make = Effect.gen(function* () {
                       text: request.prompt,
                       attachments: [],
                     };
+              const caller = parent.thread;
+              let captain: string | undefined;
+              if (
+                !isRetryOfAcceptedCreation &&
+                initialMessage?.text.trim() &&
+                scope.captainConfig?.mode === "active" &&
+                scope.captainConfig.automatic &&
+                scope.captainConfig.mailbox &&
+                !scope.thread.subagent &&
+                !scope.client &&
+                !caller.linkOrigin &&
+                !caller.captainId &&
+                !caller.lineage.parentThreadId &&
+                !caller.delegatedFrom &&
+                !caller.lineage.workflowStep &&
+                !caller.settledAt
+              ) {
+                const enrollment = yield* enrollLauncher(
+                  caller.id,
+                  caller.projectId,
+                  scope.environmentId,
+                  serverSettings,
+                ).pipe(Effect.provideService(Digest.Digest, digest));
+                const policy = Captain.live(enrollment.pilot, scope.captainDatabase);
+                yield* Effect.try({
+                  try: () => {
+                    Captain.requirePolicy(policy, "local mailbox required.");
+                    Captain.launch(
+                      policy,
+                      scope.environmentId,
+                      caller,
+                      caller.projectId,
+                      enrollment.name,
+                    );
+                  },
+                  catch: (error) => failure("capability_denied", Captain.reason(error)),
+                });
+                captain = enrollment.name;
+              }
               const created = yield* threadManagement
                 .dispatch({
                   type: "thread.create",
+                  ...(captain ? { captain } : {}),
                   createdBy: "agent",
                   creationSource: "mcp",
                   commandId,
@@ -4100,6 +4142,8 @@ const make = Effect.gen(function* () {
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
                 .pipe(
+                  Effect.provideService(Captain.TagActor, caller),
+                  Effect.provideService(Captain.ReturnMail, !!captain),
                   Effect.mapError((error) =>
                     failure(
                       "orchestration_error",

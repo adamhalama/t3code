@@ -5126,17 +5126,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
         ? command.group
         : undefined;
+    const returnMail = yield* Captain.ReturnMail;
     let captainId: ThreadId | undefined;
     if (command.captain !== undefined && !(yield* Captain.LegacyTags)) {
       const pilot = yield* pilotSettings;
       const caller = yield* Captain.TagActor;
       const owner = pilot.roster.find(
         (r) =>
-          r.name === command.captain && r.project === command.projectId && r.captain === caller?.id,
+          r.name === command.captain &&
+          r.project === caller?.projectId &&
+          r.captain === caller?.id &&
+          (r.project === command.projectId || returnMail),
       );
       if (
         pilot.mode !== "active" ||
         !owner ||
+        (returnMail && (!pilot.automatic || !pilot.mailbox)) ||
         command.launchedFrom?.threadId !== owner.captain ||
         command.linkOrigin !== undefined
       )
@@ -5163,7 +5168,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
       ...(group === undefined ? {} : { group }),
-      ...(command.captain === undefined ? {} : { tags: [`owner:${command.captain}`] }),
+      ...(command.captain === undefined
+        ? {}
+        : { tags: [`owner:${command.captain}`, ...(returnMail ? ["captain:return"] : [])] }),
       activeProviderThreadId: null,
       pullRequests:
         command.reviewPullRequest === undefined
@@ -5664,6 +5671,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    if (command.type === "thread.tag.set" && command.tag === "captain:return")
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Worker return routing is fixed at launch.",
+      });
     let captainTags: readonly string[] | undefined;
     if (
       command.type === "thread.tag.set" &&

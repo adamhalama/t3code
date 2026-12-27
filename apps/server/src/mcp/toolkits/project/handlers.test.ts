@@ -31,6 +31,9 @@ import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testk
 import * as ProjectHandlers from "./handlers.ts";
 import { ProjectToolkit } from "./tools.ts";
 
+import { PILOT_OFF } from "@t3tools/contracts/threadTags";
+import * as ServerSettings from "../../../serverSettings.ts";
+const automaticPilot = { ...PILOT_OFF, mode: "active" as const, automatic: true, mailbox: true };
 const environmentId = EnvironmentId.make("environment");
 
 const clientLaunchHarness = (input: {
@@ -51,6 +54,7 @@ const clientLaunchHarness = (input: {
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
   readonly refusedByCeiling?: true;
   /** A thread making the call, instead of a client. */
+  readonly captainDatabase?: string;
   readonly callerThread?: OrchestrationV2ThreadShell;
   readonly isScratchProject?: (projectId: ProjectId) => boolean;
   readonly onDeleteProject?: (projectId: ProjectId) => void;
@@ -75,6 +79,7 @@ const clientLaunchHarness = (input: {
       capabilities: { repositoryIdentity: false },
     },
     settings: {
+      ...(input.captainDatabase ? { captainPilot: automaticPilot } : {}),
       fallbackModelSelection: input.fallbackModel ?? null,
       ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
       ...(input.defaultRuntimeMode === undefined
@@ -135,6 +140,12 @@ const clientLaunchHarness = (input: {
               ? null
               : {
                   ...liveThreadShell(launch.threadId!),
+                  ...(launch.captain
+                    ? {
+                        captainId: input.callerThread!.id,
+                        tags: ["owner:" + launch.captain, "captain:return"],
+                      }
+                    : {}),
                   projectId: launch.projectId,
                   modelSelection: launch.modelSelection ?? modelSelection,
                   deletedAt: null,
@@ -242,6 +253,9 @@ const clientLaunchHarness = (input: {
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId,
       requestNamespace: "client:session-1",
+      ...(input.captainDatabase
+        ? { captainDatabase: input.captainDatabase, captainConfig: automaticPilot }
+        : {}),
       thread:
         input.callerThread === undefined
           ? undefined
@@ -1074,4 +1088,55 @@ it.effect("a project read reports the automatic pull that Settings applies", () 
       expect(result.at(-1)?.result).toMatchObject({ id: projectId, autoPull: true });
     }),
   ),
+);
+
+it.effect(
+  "registers an automatic captain once for local tasks across projects, never a blank or independent launch",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-auto-captain-" });
+      yield* fs.writeFileString(dir + "/environment-id", environmentId);
+      const launched: ThreadLaunch.ThreadLaunchInput[] = [];
+      const callerThread = liveThreadShell(ThreadId.make("planner"));
+      const { call, projectId, built } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        callerThread,
+        launched,
+        captainDatabase: dir + "/mail.sqlite",
+      });
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provideContext(built),
+      );
+      const base = { projectId, title: "Task", workspaceStrategy: { type: "root" as const } };
+      yield* call("t3_thread_launch", base);
+      yield* call("t3_thread_launch", {
+        ...base,
+        message: "independent",
+        notifyOnCompletion: false,
+      });
+      expect((yield* settings.getSettings).captainPilot.roster).toEqual([]);
+      const task = {
+        ...base,
+        message: "check it",
+        clientRequestId: "same",
+        notifyOnCompletion: true,
+      };
+      const result = yield* call("t3_thread_launch", task);
+      expect(result.at(-1)?.result).toMatchObject({
+        delivery: expect.stringContaining("t3_captain_mail"),
+      });
+      const retry = yield* call("t3_thread_launch", task);
+      expect(retry.at(-1)?.result).toEqual(result.at(-1)?.result);
+      const roster = (yield* settings.getSettings).captainPilot.roster;
+      expect(roster).toMatchObject([
+        { captain: callerThread.id, project: callerThread.projectId, automatic: true },
+      ]);
+      expect(launched.map((l) => l.captain)).toEqual([
+        undefined,
+        undefined,
+        roster[0]!.name,
+        roster[0]!.name,
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

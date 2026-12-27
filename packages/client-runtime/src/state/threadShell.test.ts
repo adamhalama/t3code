@@ -512,6 +512,17 @@ describe("v2 thread shell lists", () => {
       registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, sideChat] });
       expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
       expect(first()?.isCaptain).toBe(true);
+      registry.set(pilot, {
+        ...settings,
+        captainPilot: { ...settings.captainPilot, explicitReview: true },
+      });
+      expect(first()?.explicitReview).toBe(true);
+      registry.set(pilot, {
+        ...settings,
+        captainPilot: { ...settings.captainPilot, roster: [], focus: true },
+      });
+      expect(first()?.isCaptain).toBe(false);
+      expect(first()?.captainView).toBe("Unassigned");
       registry.set(pilot, DEFAULT_SERVER_SETTINGS);
       expect(first()?.captainView).toBeUndefined();
       expect(first()?.isCaptain).toBe(false);

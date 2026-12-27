@@ -645,8 +645,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       if (
         !activeBinding(scope.captainConfig, projection.thread) ||
-        !projection.thread.captainId ||
-        projection.thread.captainId !== caller?.id ||
+        (projection.thread.captainId !== caller?.id &&
+          !(projection.thread.id === caller?.id && input.tag.startsWith("action:"))) ||
         !caller?.activeRunId ||
         scope.thread?.subagent
       )

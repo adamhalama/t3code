@@ -70,8 +70,12 @@ export const CaptainPilot = Schema.Struct({
   reminders: Schema.Boolean,
   sidebar: Schema.Boolean,
   settlement: Schema.Boolean,
+  automatic: Schema.optionalKey(Schema.Boolean),
+  explicitReview: Schema.optionalKey(Schema.Boolean),
+  focus: Schema.optionalKey(Schema.Boolean),
   roster: Schema.Array(
     Schema.Struct({
+      automatic: Schema.optionalKey(Schema.Boolean),
       name: CaptainSlug,
       project: Schema.NonEmptyString,
       captain: Schema.NonEmptyString,
@@ -104,7 +108,10 @@ export type PilotThread = {
 };
 export function captainBinding(p: CaptainPilot | undefined, t: PilotThread) {
   return p?.roster.find(
-    (r) => r.project === t.projectId && (r.captain === t.id || t.captainId === r.captain),
+    (r) =>
+      (r.project === t.projectId && r.captain === t.id) ||
+      (t.captainId === r.captain &&
+        (r.project === t.projectId || t.tags?.includes("captain:return"))),
   );
 }
 export function activeBinding(p: CaptainPilot | undefined, t: PilotThread) {

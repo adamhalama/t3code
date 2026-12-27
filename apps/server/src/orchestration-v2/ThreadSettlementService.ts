@@ -52,6 +52,7 @@ import {
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
+import { deliverWorkerResults } from "./CaptainMailbox.ts";
 import * as Captain from "./CaptainPolicy.ts";
 import { captainMaySettle } from "./captainTags.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -472,6 +473,19 @@ export const make = Effect.gen(function* () {
     // A thread that is not a candidate now (still running) must not keep a merged PR's quiet entry.
     if (mergedPullRequest !== null) yield* pauseQuietReads();
     const settings = yield* settingsService.getSettings;
+    // Targeted on run completion and replayed on startup and each minute. Idempotent across crashes.
+    if (
+      settings.captainPilot.mode === "active" &&
+      settings.captainPilot.mailbox &&
+      projections.getCaptainResults
+    ) {
+      const results = yield* projections.getCaptainResults(threadId);
+      if (results.length) {
+        const policy = Captain.live(settings.captainPilot, settingsService.captainDatabase);
+        if (policy)
+          deliverWorkerResults(policy, results, DateTime.toEpochMillis(yield* DateTime.now) / 1000);
+      }
+    }
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;

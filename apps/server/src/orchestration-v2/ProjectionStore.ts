@@ -1089,6 +1089,9 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  readonly getCaptainResults?: (
+    threadId?: ThreadId,
+  ) => Effect.Effect<readonly import("./CaptainMailbox.ts").WorkerResult[], ProjectionStoreV2Error>;
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
@@ -13748,6 +13751,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         .map((key) => `'$.${key}'`)
         .join(", "),
     );
+    // Separate from settlement candidates: pinned, snoozed and protected workers still owe results.
+    const getCaptainResults = (threadId?: ThreadId) =>
+      sql<import("./CaptainMailbox.ts").WorkerResult>`
+        SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.captainId') AS captain,
+          r.run_id AS run, r.status AS status
+        FROM orchestration_v2_projection_threads t
+        JOIN orchestration_v2_projection_runs r ON r.thread_id=t.thread_id
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          AND json_extract(t.payload_json, '$.captainId') IS NOT NULL
+          AND EXISTS (SELECT 1 FROM json_each(t.payload_json, '$.tags') WHERE value='captain:return')
+          AND r.status IN ('completed','failed','interrupted','cancelled')
+          AND NOT ${isSilentShellRun("r")}
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -15130,6 +15148,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
+      getCaptainResults: readOnReader(getCaptainResults),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),

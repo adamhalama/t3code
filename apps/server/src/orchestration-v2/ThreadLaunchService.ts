@@ -1,3 +1,4 @@
+import { ReturnMail } from "./CaptainPolicy.ts";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -1800,7 +1801,8 @@ const make = Effect.gen(function* () {
           ? committedThread.captainId !== undefined
           : !input.launchedFrom ||
             committedThread.captainId !== input.launchedFrom.threadId ||
-            !committedThread.tags?.includes("owner:" + input.captain)
+            !committedThread.tags?.includes("owner:" + input.captain) ||
+            !!committedThread.tags?.includes("captain:return") !== (yield* ReturnMail)
       )
         return yield* verificationError("Captain enrollment changed.");
       let runId: RunId | null = null;

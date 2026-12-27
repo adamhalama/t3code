@@ -1824,22 +1824,38 @@ const make = Effect.gen(function* () {
         }
         // fork: reject a recycled name or thread before enabling its routing. Always allow Off.
         if (patch.captainPilot && vettedProviders.settings.captainPilot.mode === "active") {
-          yield* Effect.try({
-            try: () => {
-              const policy = Captain.live(
-                vettedProviders.settings.captainPilot,
-                settingsPath + ".captains.sqlite",
-              );
-              Captain.requirePolicy(policy, "Register a captain first.");
-              Captain.transaction(policy, () => undefined);
-            },
-            catch: (cause) =>
-              new ServerSettingsError({
-                settingsPath,
-                operation: "write-file",
-                cause: Captain.reason(cause),
-              }),
-          });
+          const pilot = vettedProviders.settings.captainPilot;
+          if (
+            current.captainPilot.mode === "active" &&
+            current.captainPilot.roster.some(
+              (c) =>
+                !pilot.roster.some(
+                  (r) => r.captain === c.captain && r.name === c.name && r.project === c.project,
+                ),
+            )
+          )
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "write-file",
+              cause: "Roster changed. Refresh or switch to Observe first.",
+            });
+          if (pilot.roster.length || !pilot.automatic || !pilot.mailbox)
+            yield* Effect.try({
+              try: () => {
+                const policy = Captain.live(
+                  vettedProviders.settings.captainPilot,
+                  settingsPath + ".captains.sqlite",
+                );
+                Captain.requirePolicy(policy, "Register a captain first.");
+                Captain.transaction(policy, () => undefined);
+              },
+              catch: (cause) =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "write-file",
+                  cause: Captain.reason(cause),
+                }),
+            });
         }
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(

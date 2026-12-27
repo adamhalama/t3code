@@ -86,6 +86,18 @@ export function mail(
         .all(subject)
         .map((row) => row.id);
     const ok = { recorded: true };
+    if (action === "ack" && key.startsWith("worker:")) {
+      const row = db
+        .prepare("SELECT run FROM worker_result WHERE id=? AND recipient=?")
+        .get(key, who);
+      check(row && digest === row.run && text?.trim(), "wrong worker receipt or missing review.");
+      if (db.prepare("SELECT 1 FROM mail WHERE id=? AND state='archived'").get("result/" + key))
+        return ok;
+      consume("result/" + key);
+      event("confirmed", key, text);
+      return ok;
+    }
+    if (action === "ask") check(!key.startsWith("worker:"), "reserved request name.");
     if (action === "history")
       return db
         .prepare("SELECT at,kind,item,detail FROM event WHERE actor=? ORDER BY seq DESC LIMIT 50")
@@ -96,7 +108,8 @@ export function mail(
       check(
         worker &&
           worker.thread.captainId === thread?.id &&
-          worker.thread.projectId === thread?.projectId &&
+          (worker.thread.projectId === thread?.projectId ||
+            worker.thread.tags?.includes("captain:return")) &&
           worker.thread.tags?.includes("owner:" + who) &&
           run?.status === "completed" &&
           value &&
@@ -158,7 +171,7 @@ export function mail(
     if (action === "pull") {
       const items = db
         .prepare(
-          "SELECT id,claims,state FROM authorized_mail WHERE recipient=? AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
+          "SELECT id,claims,state FROM captain_inbox WHERE recipient=? AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
         )
         .all(who, now, now, now);
       return items.map((m) => {
@@ -170,15 +183,21 @@ export function mail(
           event("read", String(m.id), String(Number(m.claims) + 1));
         }
         const id = String(m.id).slice(String(m.id).indexOf("/") + 1);
-        const card = String(m.id).startsWith("offer/")
+        const card = String(m.id).startsWith("result/")
           ? db
-              .prepare("SELECT id AS objective,topic,goal,until_at FROM objective WHERE id=?")
-              .get(id)
-          : db
               .prepare(
-                "SELECT r.id AS request,r.sender,r.recipient,r.topic,r.question,r.reply,r.evidence AS digest,r.objective,t.output FROM request r JOIN topic t ON t.name=r.topic WHERE r.id=?",
+                "SELECT id AS request,worker,run,status,run AS digest,'Read worker and check this run. Use t3_thread_tag for any human action, then ack with request, claim, digest and review text.' AS next FROM worker_result WHERE id=? AND recipient=?",
               )
-              .get(id);
+              .get(id, who)
+          : String(m.id).startsWith("offer/")
+            ? db
+                .prepare("SELECT id AS objective,topic,goal,until_at FROM objective WHERE id=?")
+                .get(id)
+            : db
+                .prepare(
+                  "SELECT r.id AS request,r.sender,r.recipient,r.topic,r.question,r.reply,r.evidence AS digest,r.objective,t.output FROM request r JOIN topic t ON t.name=r.topic WHERE r.id=?",
+                )
+                .get(id);
         return {
           ...(card ? { card } : {}),
           id: m.id,
@@ -370,5 +389,28 @@ export function mail(
       }
     }
     return ok;
+  });
+}
+
+// A notification identifies a committed run. It is not evidence or a settlement receipt.
+export type WorkerResult = { worker: string; captain: string; run: string; status: string };
+export function deliverWorkerResults(p: Policy, results: readonly WorkerResult[], now: number) {
+  if (!p.pilot.mailbox || p.pilot.mode !== "active" || !results.length) return;
+  transaction(p, (db) => {
+    const insert = db.prepare(
+      "INSERT OR IGNORE INTO worker_result(id,recipient,worker,run,status) VALUES(?,?,?,?,?)",
+    );
+    for (const result of results) {
+      const row = p.pilot.roster.find((c) => c.captain === result.captain);
+      if (!row || row.captain === result.worker) continue;
+      const key = "worker:" + result.worker.length + ":" + result.worker + ":" + result.run;
+      if (!insert.run(key, row.name, result.worker, result.run, result.status).changes) continue;
+      db.prepare(
+        "INSERT INTO mail(id,recipient,kind,posted,state,available) VALUES(?,?,'result',?,'open',?)",
+      ).run("result/" + key, row.name, now, now);
+      db.prepare(
+        "INSERT INTO event(at,actor,kind,item,detail) VALUES(?,'Mailbox','posted',?,?)",
+      ).run(now, "result/" + key, row.name);
+    }
   });
 }

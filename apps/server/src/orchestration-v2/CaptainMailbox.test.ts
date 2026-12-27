@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import { describe, it, expect } from "@effect/vitest";
 import { activeBinding, PILOT_OFF } from "@t3tools/contracts/threadTags";
 import * as Captain from "./CaptainPolicy.ts";
-import { mail, type MailInput } from "./CaptainMailbox.ts";
+import { deliverWorkerResults, mail, type MailInput } from "./CaptainMailbox.ts";
 
 const source = { name: "source", project: "s", captain: "src" };
 const atlas = { name: "atlas", project: "a", captain: "atl" };
@@ -30,6 +30,52 @@ function fixture() {
   return { policy, call, ask, [Symbol.dispose]: () => folder.remove() };
 }
 describe("Captain pilot", () => {
+  it("reconciles one result per worker run, across restart and without peer access", () => {
+    using f = fixture();
+    const result = { captain: "src", worker: "other-project", run: "run:1", status: "completed" };
+    deliverWorkerResults(f.policy, [result, result], 1);
+    deliverWorkerResults({ ...f.policy }, [result], 2);
+    expect(f.call(atlas, { action: "pull" })).toEqual([]);
+    expect(Captain.reserve(f.policy, "source", "idle", 60)).toBeUndefined();
+    expect(Captain.reserve(f.policy, "source", "idle", 61)).toBeDefined();
+    const items = f.call(source, { action: "pull" }, 62);
+    expect(items).toMatchObject([
+      { card: { worker: result.worker, run: "run:1", status: "completed" }, claim: 1 },
+    ]);
+    expect(items).toHaveLength(1);
+    const ack = {
+      action: "ack" as const,
+      request: "worker:13:other-project:run:1",
+      digest: "run:1",
+      claim: 1,
+      text: "checked output",
+    };
+    expect(() => f.call(atlas, ack, 63)).toThrow();
+    expect(() => f.call(source, { ...ack, digest: "run:2" }, 63)).toThrow();
+    expect(f.call(source, ack, 63)).toEqual({ recorded: true });
+    deliverWorkerResults(f.policy, [result, { ...result, run: "run:2", status: "failed" }], 64);
+    expect(f.call(source, { action: "pull" }, 65)).toMatchObject([
+      { card: { run: "run:2", status: "failed" } },
+    ]);
+  });
+  it("only lets the real launcher manage a cross-project worker and flag its own decisions", () => {
+    using f = fixture();
+    const caller = { id: "src", projectId: "s" };
+    const worker = {
+      id: "worker",
+      projectId: "a",
+      captainId: "src",
+      tags: ["owner:source", "captain:return"],
+    };
+    expect(activeBinding(pilot, worker)).toBe(source);
+    expect(activeBinding(pilot, { ...worker, captainId: undefined })).toBeUndefined();
+    Captain.authorizeTag(f.policy, caller, worker, "action:test", true);
+    Captain.authorizeTag(f.policy, caller, caller, "action:approve", true);
+    expect(() => Captain.authorizeTag(f.policy, caller, caller, "verified:source", true)).toThrow();
+    expect(() =>
+      Captain.authorizeTag(f.policy, { id: "atl", projectId: "a" }, worker, "action:merge", true),
+    ).toThrow();
+  });
   it("binds by server thread identity and project even when tags go missing", () => {
     const t = { id: "worker", projectId: "s", captainId: "src" };
     expect(activeBinding(pilot, t)).toBe(source);

@@ -1,4 +1,4 @@
-import { LegacyTags } from "./CaptainPolicy.ts";
+import { LegacyTags, TagActor, ReturnMail } from "./CaptainPolicy.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -2511,6 +2511,101 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provideService(LegacyTags, true)),
   );
 
+  it.effect(
+    "persists automatic captain return routing and finds results even on a pinned worker",
+    () =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const projectId = ProjectId.make("captain-work");
+        const caller = {
+          id: ThreadId.make("local-planner"),
+          projectId: ProjectId.make("other-project"),
+        };
+        yield* seedProject({
+          projectId,
+          title: "Jobs",
+          workspaceRoot: "/workspace/project",
+          defaultModelSelection: null,
+          createdAt: "2026-09-07T00:00:00.000Z",
+        });
+        yield* settings.updateSettings({
+          captainPilot: {
+            mode: "active",
+            automatic: true,
+            mailbox: true,
+            reminders: false,
+            sidebar: true,
+            settlement: false,
+            roster: [{ name: "auto", captain: caller.id, project: caller.projectId }],
+          },
+        });
+        const threadId = ThreadId.make("auto-result-worker");
+        const create = {
+          type: "thread.create" as const,
+          commandId: CommandId.make("auto-create"),
+          threadId,
+          projectId,
+          createdBy: "agent" as const,
+          creationSource: "mcp" as const,
+          title: "Worker",
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          branch: null,
+          worktreePath: null,
+          captain: "auto",
+          launchedFrom: { threadId: caller.id },
+          initialMessage: {
+            messageId: MessageId.make("auto-msg"),
+            senderThreadId: caller.id,
+            text: "test",
+            attachments: [],
+          },
+        };
+        yield* orchestrator
+          .dispatch({ ...create, commandId: CommandId.make("bad-auto") })
+          .pipe(Effect.flip);
+        yield* orchestrator
+          .dispatch(create)
+          .pipe(Effect.provideService(TagActor, caller), Effect.provideService(ReturnMail, true));
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(projection.thread.captainId, caller.id);
+        assert.deepEqual(projection.thread.tags, ["owner:auto", "captain:return"]);
+        const run = projection.runs[0]!;
+        const end = DateTime.makeUnsafe(DateTime.toEpochMillis(run.requestedAt) + 100);
+        yield* sink.write({
+          commandId: CommandId.make("return-finished"),
+          events: [
+            {
+              type: "run.updated",
+              threadId,
+              id: EventId.make("result-done"),
+              runId: run.id,
+              occurredAt: end,
+              payload: {
+                ...run,
+                status: "completed",
+                startedAt: run.requestedAt,
+                completedAt: end,
+              },
+            },
+          ],
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          commandId: CommandId.make("pin-auto"),
+          threadId,
+        });
+        const results = yield* store.getCaptainResults!(threadId);
+        assert.deepEqual(
+          results.map((r) => ({ ...r })),
+          [{ worker: threadId, captain: caller.id, run: run.id, status: "completed" }],
+        );
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
   it.effect("gates captain settlement on current receipts and reopens for human action", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

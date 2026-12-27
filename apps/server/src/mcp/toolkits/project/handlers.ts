@@ -1,3 +1,4 @@
+import { enrollLauncher } from "../../captainEnrollment.ts";
 import * as Captain from "../../../orchestration-v2/CaptainPolicy.ts";
 import {
   CommandId,
@@ -478,8 +479,12 @@ const launchesThread = McpToolAccess.startsThreads(
       if (
         launched &&
         replaying &&
-        (launched.captainId !== (input.captain ? caller?.id : undefined) ||
-          (input.captain && !launched.tags?.includes("owner:" + input.captain)))
+        (input.captain
+          ? launched.captainId !== caller?.id || !launched.tags?.includes("owner:" + input.captain)
+          : launched.captainId !== undefined &&
+            (launched.captainId !== caller?.id ||
+              input.notifyOnCompletion === false ||
+              !launched.tags?.includes("captain:return")))
       )
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -718,13 +723,60 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
+      let captain = input.captain;
+      let returnMail = !!(captain && scope.captainConfig?.automatic && scope.captainConfig.mailbox);
+      if (replaying && launched) {
+        returnMail = !!launched.captainId && !!launched.tags?.includes("captain:return");
+        if (returnMail) captain = launched.tags?.find((t) => t.startsWith("owner:"))?.slice(6);
+      } else if (
+        !captain &&
+        scope.captainConfig?.mode === "active" &&
+        scope.captainConfig.automatic &&
+        scope.captainConfig.mailbox &&
+        scope.thread &&
+        !scope.thread.subagent &&
+        !linkOrigin &&
+        !scope.client &&
+        caller?.activeRunId &&
+        !caller.captainId &&
+        !caller.lineage.parentThreadId &&
+        !caller.delegatedFrom &&
+        !caller.lineage.workflowStep &&
+        !caller.settledAt &&
+        !input.scratch &&
+        !input.workflowRun &&
+        !input.delegatedFrom &&
+        input.message?.trim() &&
+        input.notifyOnCompletion !== false
+      ) {
+        const enrollment = yield* enrollLauncher(
+          caller.id,
+          caller.projectId,
+          scope.environmentId,
+          yield* ServerSettings.ServerSettingsService,
+        );
+        captain = enrollment.name;
+        const p = Captain.live(enrollment.pilot, scope.captainDatabase);
+        yield* Effect.try({
+          try: () => {
+            Captain.requirePolicy(p, "local mailbox required.");
+            Captain.launch(p, scope.environmentId, caller, projectId, enrollment.name);
+          },
+          catch: (error) =>
+            new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: Captain.reason(error),
+            }),
+        });
+        returnMail = true;
+      }
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
         projectId,
         ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
         title: firstLineTitle(input.title) ?? input.title,
-        ...(input.captain === undefined ? {} : { captain: input.captain }),
+        ...(captain === undefined ? {} : { captain }),
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         ...(input.generateTitle === true ? {} : { titleRenamed: true }),
         modelSelection,
@@ -761,6 +813,7 @@ const launchesThread = McpToolAccess.startsThreads(
           : { workflowRun: input.workflowRun }),
       }).pipe(
         Effect.provideService(Captain.TagActor, caller),
+        Effect.provideService(Captain.ReturnMail, returnMail),
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
             return new OrchestratorMcpFailure({
@@ -793,7 +846,12 @@ const launchesThread = McpToolAccess.startsThreads(
           SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
         );
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
+      if (
+        !returnMail &&
+        input.notifyOnCompletion === true &&
+        caller !== undefined &&
+        run !== undefined
+      )
         yield* notifyWhenLaunchEnds({
           callerId: caller.id,
           threadId: thread.id,
@@ -806,6 +864,13 @@ const launchesThread = McpToolAccess.startsThreads(
         link,
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
+        ...(returnMail
+          ? {
+              captain,
+              delivery:
+                "Worker results go to t3_captain_mail. Pull at a natural break, read the worker, then ack. Use t3_thread_tag on the worker for human actions.",
+            }
+          : {}),
         runId: run?.id ?? null,
         status: run?.status ?? null,
       };

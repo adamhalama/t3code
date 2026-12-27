@@ -1,3 +1,4 @@
+import { QUIET_VIEW, MISSING_VIEW } from "./captainPlacement.ts";
 import { mSource, msg, select, part } from "gt-i18n";
 import { activeBinding } from "@t3tools/contracts/threadTags";
 import type { M } from "gt-i18n";
@@ -375,6 +376,7 @@ function sameQuietThreadShell(
     previous.environmentId === next.environmentId &&
     previous.captainView === next.captainView &&
     previous.isCaptain === next.isCaptain &&
+    previous.explicitReview === next.explicitReview &&
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
     previous.remoteWorking === next.remoteWorking &&
@@ -532,6 +534,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
   const reviewCopies = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
+  const explicit = new WeakSet<OrchestrationV2ThreadShell>();
   const names = new WeakMap<OrchestrationV2ThreadShell, string>();
   const shown = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
   const scopedThreads = new WeakMap<
@@ -566,7 +569,8 @@ export function createEnvironmentThreadShellAtoms(input: {
         shell.runtime?.status === "failed";
       value = {
         ...shell,
-        isCaptain: names.has(thread) && !thread.captainId,
+        explicitReview: explicit.has(thread),
+        isCaptain: names.has(thread) && names.get(thread) !== QUIET_VIEW && !thread.captainId,
         captainView: names.get(thread),
         remoteWorking: remote && !ownState,
       };
@@ -603,7 +607,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       const pilot = input.pilotSettingsAtom
         ? get(input.pilotSettingsAtom(environmentId))?.captainPilot
         : undefined;
-      if (pilot?.mode === "active" && pilot.sidebar && pilot.roster.length) {
+      if (pilot?.mode === "active" && pilot.sidebar && (pilot.roster.length || pilot.focus)) {
         const eligible = new Set(
           threads
             .filter(
@@ -620,7 +624,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           threads
             .filter((t) => {
               const row = activeBinding(pilot, t);
-              return row && eligible.has(row.captain);
+              return pilot.focus || (row && eligible.has(row.captain));
             })
             .map((t) => t.id),
         );
@@ -641,12 +645,21 @@ export function createEnvironmentThreadShellAtoms(input: {
             return copy;
           }
           const row = activeBinding(pilot, thread);
-          if (!row || !eligible.has(row.captain)) return thread;
+          const name =
+            row && eligible.has(row.captain)
+              ? row.name
+              : !pilot.focus || thread.archivedAt || thread.deletedAt || thread.settledAt
+                ? undefined
+                : thread.captainId || row || thread.tags?.some((t) => t.startsWith("owner:"))
+                  ? MISSING_VIEW
+                  : QUIET_VIEW;
+          if (!name) return thread;
           let view = shown.get(thread);
-          if (!view || names.get(view) !== row.name) {
+          if (!view || names.get(view) !== name || explicit.has(view) !== !!pilot.explicitReview) {
             view = { ...thread };
             shown.set(thread, view);
-            names.set(view, row.name);
+            names.set(view, name);
+            if (pilot.explicitReview) explicit.add(view);
           }
           return view;
         });

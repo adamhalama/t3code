@@ -1,25 +1,27 @@
 // fork: local, read-only snapshot. No token, RPC, message body or model invocation.
-import { existsSync, readFileSync } from "node:fs";
-import { resolve, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 const [flag, home, ...extra] = process.argv.slice(2);
 if (flag !== "--base-dir" || !home || extra.length) throw Error("Expected --base-dir <T3 home>");
-const root = resolve(home, "userdata");
-const file = join(root, "settings.json");
-const policy = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).captainPilot : undefined;
+const root = NodePath.resolve(home, "userdata");
+const file = NodePath.join(root, "settings.json");
+const policy = NodeFS.existsSync(file)
+  ? JSON.parse(NodeFS.readFileSync(file, "utf8")).captainPilot
+  : undefined;
 const rows = policy?.roster ?? [];
 const text = (value) =>
   String(value ?? "—")
     .replace(/[\r\n\t]/g, " ")
-    .replace(/[<>|\[\]*_`\\]/g, (c) => "\\" + c);
+    .replace(/[<>|[\]*_`\\]/g, (c) => "\\" + c);
 function section(title, entries) {
   console.log("\n## " + title + "\n");
   for (const entry of entries) console.log("- " + entry.map(text).join(" · "));
   if (!entries.length) console.log("None");
 }
 function read(name, fn) {
-  const db = new DatabaseSync(name, { readOnly: true, timeout: 500 });
+  const db = new NodeSqlite.DatabaseSync(name, { readOnly: true, timeout: 500 });
   try {
     db.exec("PRAGMA query_only=ON; BEGIN");
     return fn(db);
@@ -30,7 +32,7 @@ function read(name, fn) {
 console.log(
   "# Captain report\n\n" + new Date().toISOString() + " · " + text(policy?.mode ?? "off"),
 );
-const threads = read(join(root, "statev2.sqlite"), (db) =>
+const threads = read(NodePath.join(root, "statev2.sqlite"), (db) =>
   db
     .prepare(`
  select thread_id,project_id,title,archived_at,deleted_at,json_extract(payload_json,'$.settledAt') settled,
@@ -62,18 +64,22 @@ section(
     .filter((t) => t.captain)
     .map((t) => [
       t.title,
-      rows.find((r) => r.captain === t.captain && r.project === t.project_id)?.name ?? "unassigned",
+      rows.find(
+        (r) =>
+          r.captain === t.captain &&
+          (r.project === t.project_id || JSON.parse(t.tags ?? "[]").includes("captain:return")),
+      )?.name ?? "unassigned",
       state(t),
       JSON.parse(t.tags ?? "[]").join(", "),
     ]),
 );
 const path = file + ".captains.sqlite";
-if (!existsSync(path)) console.log("\nMailbox has not been initialized.");
+if (!NodeFS.existsSync(path)) console.log("\nMailbox has not been initialized.");
 else
   read(path, (db) => {
     if (
       db.prepare("select environment from binding").get()?.environment !==
-      readFileSync(join(root, "environment-id"), "utf8").trim()
+      NodeFS.readFileSync(NodePath.join(root, "environment-id"), "utf8").trim()
     )
       throw Error("Mailbox belongs to another machine");
     const now = Date.now() / 1000;
@@ -94,12 +100,17 @@ else
         .all()
         .map((r) => [r.name, r.state, r.digest]),
     );
+    const inbox = db
+      .prepare("select 1 from sqlite_master where type='view' and name='captain_inbox'")
+      .get()
+      ? "captain_inbox"
+      : "authorized_mail";
     section(
       "Mail",
       db
         .prepare(`select m.*,a.until_at,a.id authorized,
  (select count(*) from notice n,json_each(n.items) j where n.recipient=m.recipient and j.value=m.id and n.status!='skipped') attempts
- from mail m left join authorized_mail a on a.id=m.id order by m.posted`)
+ from mail m left join ${inbox} a on a.id=m.id order by m.posted`)
         .all()
         .map((r) => {
           const info =

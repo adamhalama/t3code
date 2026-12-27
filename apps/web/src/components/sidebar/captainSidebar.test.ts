@@ -33,6 +33,27 @@ function keyOf(id: string): string {
 }
 
 describe("partitionActiveThreadsByCaptain", () => {
+  it("keeps planner links and quiet group peers out of Needs you until there is an action", () => {
+    const pr = {
+      projectId: defaultProjectId,
+      repository: "proj",
+      number: 1,
+      url: "https://github.com/x/y/pull/1",
+    };
+    const planner = { ...thread("planner", { branchPullRequest: pr }), isCaptain: true };
+    const worker = {
+      ...thread("worker", { tags: ["owner:test"], branchPullRequest: pr }),
+      explicitReview: true,
+    };
+    const review = { ...thread("review", { tags: ["action:review"] }), isCaptain: true };
+    const quiet = { ...thread("quiet"), captainView: "Unassigned" };
+    const orphan = { ...quiet, captainView: "Missing captain" };
+    const ask = { ...quiet, hasPendingUserInput: true };
+    const result = partitionActiveThreadsByCaptain([planner, worker, review, quiet, orphan, ask]);
+    expect(result.managedThreads).toEqual([planner, worker, quiet]);
+    expect(result.attentionThreads).toEqual([review, ask]);
+    expect(result.inspectThreads).toEqual([orphan]);
+  });
   it("routes attention, inspect, and managed threads with shared reasons", () => {
     const approval = thread("approval", { hasPendingApprovals: true });
     const userInput = thread("user-input", { hasPendingUserInput: true });

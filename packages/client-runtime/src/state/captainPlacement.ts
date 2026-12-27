@@ -1,7 +1,14 @@
 import { captainRoster } from "@t3tools/contracts/threadTags";
 import type { EnvironmentThreadShell } from "./models.ts";
 
-type Input = { isCaptain?: boolean | undefined; captainView?: string | undefined } & Partial<
+// This display label cannot collide with a lowercase captain handle. It grants no permissions.
+export const QUIET_VIEW = "Unassigned";
+export const MISSING_VIEW = "Missing captain";
+type Input = {
+  explicitReview?: boolean | undefined;
+  isCaptain?: boolean | undefined;
+  captainView?: string | undefined;
+} & Partial<
   Pick<
     EnvironmentThreadShell,
     | "hasPendingApprovals"
@@ -48,9 +55,33 @@ export function captainPlacement(thread: Input): {
     return attention(actions.map((a) => a.charAt(0).toUpperCase() + a.slice(1)).join(" · "));
   if (thread.latestRun?.status === "failed" || thread.runtime?.status === "failed")
     return attention("Failed");
-  if (thread.captainView && (thread.pullRequests?.length || thread.branchPullRequest))
-    return attention("Review PR");
+  if (thread.captainView === MISSING_VIEW) return { section: "inspect", reason: "Check ownership" };
+  if (
+    thread.captainView &&
+    (thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled")
+  )
+    return attention("Interrupted");
+  if (thread.captainView && !thread.isCaptain && !thread.explicitReview) {
+    const links = thread.pullRequests ?? [];
+    if (
+      links.some(
+        (link) =>
+          link.source !== "stack-dismissed" &&
+          link.snapshot?.state === "open" &&
+          !link.snapshot.isDraft,
+      )
+    )
+      return attention("Open PR");
+    if (
+      links.some((link) => link.source !== "stack-dismissed" && !link.snapshot) ||
+      (thread.branchPullRequest &&
+        !links.some((link) => link.url === thread.branchPullRequest?.url))
+    )
+      return { section: "inspect", reason: "Check PR" };
+  }
   if (thread.settledOverride === "active") return { section: "inspect", reason: "Kept active" };
+  if (thread.captainView === QUIET_VIEW)
+    return { section: "managed", reason: "Quiet · unassigned" };
   if (thread.captainView && thread.isCaptain && !owner)
     return { section: "managed", reason: thread.captainView };
   if (!valid) return { section: "inspect", reason: owner ? "Check ownership" : "Unassigned" };

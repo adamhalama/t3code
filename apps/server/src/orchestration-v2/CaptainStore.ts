@@ -26,6 +26,13 @@ export function bootstrap(db: NodeSqlite.DatabaseSync, config: CaptainPilot, env
           (m.id='reply/'||r.id and m.recipient=r.sender and r.state='answered')
           left join objective o on o.id=r.objective and o.lead=r.sender and o.topic=r.topic
           where r.objective is null or o.state='active';
+      create table if not exists worker_result(id text primary key, recipient text not null,
+        worker text not null, run text not null, status text not null, unique(worker,run));
+      create view if not exists captain_inbox as
+        select * from authorized_mail
+        union all
+        select m.*, null as until_at from mail m join worker_result r
+          on m.id='result/'||r.id and m.recipient=r.recipient and m.kind='result';
       create trigger if not exists immutable_update before update on event begin select raise(abort,'immutable receipt'); end;
       create trigger if not exists immutable_delete before delete on event begin select raise(abort,'immutable receipt'); end;
       create trigger if not exists permanent before update of owner on topic begin select raise(abort,'owner is fixed'); end;

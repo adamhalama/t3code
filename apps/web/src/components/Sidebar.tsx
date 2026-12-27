@@ -4626,7 +4626,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="managed-shelf-header"
                               marker="managed-header"
                               className={cn(workingThreads.length === 0 && "mt-auto")}
-                              label={gt({ context: "sidebar section" })`Agent-managed`}
+                              label={
+                                managedThreads.some((t) => t.captainView === "Unassigned")
+                                  ? gt({ context: "sidebar section" })`Quiet and agent-managed`
+                                  : gt({ context: "sidebar section" })`Agent-managed`
+                              }
                               count={managedThreads.length}
                               toggle={{
                                 expanded: managedShelfExpanded,

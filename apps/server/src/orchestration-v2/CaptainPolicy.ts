@@ -32,6 +32,9 @@ export function live(
     projects: Object.fromEntries(pilot.roster.map((row) => [row.name, row])),
   };
 }
+export const ReturnMail = Context.Reference<boolean>("t3/captain/return", {
+  defaultValue: () => false,
+});
 export const PilotWake = Context.Reference<string | undefined>("t3/captain/wake", {
   defaultValue: () => undefined,
 });
@@ -73,7 +76,8 @@ export function launch(
   const name = actor(p, env, thread);
   transaction(p, () => undefined);
   requirePolicy(
-    p.projects[name]?.project === project && name.toLowerCase() === slug,
+    (p.projects[name]?.project === project || (p.pilot.automatic && p.pilot.mailbox)) &&
+      name.toLowerCase() === slug,
     "only the local owner may launch a worker.",
   );
 }
@@ -108,8 +112,12 @@ export function authorizeTag(
 ) {
   const name = actor(p, p.env, caller);
   const slug = name.toLowerCase();
+  if (target.id === caller?.id && tag.startsWith("action:")) {
+    transaction(p, () => undefined);
+    return;
+  }
   requirePolicy(
-    target.projectId === p.projects[name]?.project &&
+    (target.projectId === p.projects[name]?.project || target.tags?.includes("captain:return")) &&
       target.tags?.includes("owner:" + slug) &&
       target.id !== caller?.id &&
       target.captainId === caller?.id,
@@ -140,7 +148,8 @@ export function releasable(p: Policy, target: Identity, runs: readonly Orchestra
         typeof t.owner === "string" &&
         typeof t.name === "string" &&
         typeof t.digest === "string" &&
-        p.projects[t.owner]?.project === target.projectId &&
+        (p.projects[t.owner]?.project === target.projectId ||
+          target.tags?.includes("captain:return")) &&
         target.tags?.includes("owner:" + t.owner.toLowerCase()) &&
         t.state === "sealed" &&
         p.pilot.mailbox &&
@@ -180,10 +189,10 @@ export function reserve(p: Policy, who: string, epoch: string, now: number) {
   return transaction(p, (db) => {
     expire(db, now);
     const items = db
-      .prepare(`SELECT id FROM authorized_mail WHERE recipient=? AND state='open'
+      .prepare(`SELECT id FROM captain_inbox WHERE recipient=? AND state='open'
       AND available<=? AND (until_at IS NULL OR until_at>?) AND posted<=?
       AND (SELECT count(*) FROM notice n,json_each(n.items) j
-        WHERE n.recipient=? AND n.status!='skipped' AND j.value=authorized_mail.id)<3
+        WHERE n.recipient=? AND n.status!='skipped' AND j.value=captain_inbox.id)<3
       ORDER BY posted,id LIMIT 30`)
       .all(who, now - 60, now, now - 60, who);
     if (
@@ -213,7 +222,7 @@ export function reminderCurrent(
   return transaction(p, (db) => {
     expire(db, now);
     return !!db
-      .prepare(`SELECT 1 FROM notice n,json_each(n.items) j JOIN authorized_mail m ON m.id=j.value
+      .prepare(`SELECT 1 FROM notice n,json_each(n.items) j JOIN captain_inbox m ON m.id=j.value
       WHERE n.id=? AND n.recipient=? AND n.run=? AND n.status='reserved' AND m.recipient=n.recipient
       AND m.state='open' AND m.available<=? AND (m.until_at IS NULL OR m.until_at>?)`)
       .get(notice, who, run, now - 60, now);

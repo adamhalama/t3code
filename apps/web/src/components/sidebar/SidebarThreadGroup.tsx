@@ -134,12 +134,10 @@ export const outlineSection = (rowId: string) => /^group:([a-z]+):/.exec(rowId)?
 // Snoozed and Settled hold threads set aside, so their groups start collapsed.
 const startsCollapsed = (section: SidebarSection) => section === "snoozed" || section === "settled";
 
-// A saved key is a group toggled away from how its section starts. Pinned and Active cannot
-// list the same group together, so sharing the bare group id preserves the state across
-// pin/unpin and keeps existing saved entries working. Parked shelves keep section-scoped keys
-// so toggling there never collapses or expands the same group above the viewport.
+// A captain group can span Pinned and Needs you. Keep the existing bare key
+// for Pinned and scope every other toggle so a pin cannot hide a request.
 function collapseKey(section: SidebarSection, groupId: string) {
-  return startsCollapsed(section) ? `${section}:${groupId}` : groupId;
+  return section === "pinned" ? groupId : `${section}:${groupId}`;
 }
 
 // One outline for each group in each section. `toggled` holds collapse keys.
@@ -386,7 +384,9 @@ export function SidebarThreadGroup(props: {
         type="button"
         data-sidebar-row={id}
         data-sidebar-parent={
-          section === "active" || section === "pinned" ? undefined : `shelf:${section}`
+          section === "active" || section === "pinned" || section === "inspect"
+            ? undefined
+            : `shelf:${section}`
         }
         aria-expanded={!collapsed}
         onClick={props.onToggle}
@@ -529,7 +529,9 @@ export function SidebarThreadGroup(props: {
             </MenuItem>
           )}
           <MenuSeparator />
-          {threadGroupPinnable(section) ? (
+          {threadGroupPinnable(
+            section === "managed" || section === "inspect" ? "active" : section,
+          ) ? (
             <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
               {section === "pinned" ? <PinOffIcon /> : <PinIcon />}
               {section === "pinned" ? <T>Unpin group</T> : <T>Pin group</T>}

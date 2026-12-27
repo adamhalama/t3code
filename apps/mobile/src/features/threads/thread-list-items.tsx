@@ -491,6 +491,12 @@ type ThreadListShelfHeaderProps = {
 const TRIAGE_MENU_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
 
 const SHELF_COPY = {
+  managed: {
+    label: msg({ context: "thread list section" })`Agent-managed`,
+    count: ({ count }: { count: number }) => msg`Agent-managed threads · ${{ count }}`,
+    collapse: msg("Collapse agent-managed threads"),
+    expand: msg("Expand agent-managed threads"),
+  },
   working: {
     label: msg({ context: "thread list section" })`Working`,
     count: ({ count }: { count: number }) =>
@@ -571,6 +577,10 @@ function ThreadListShelfHeader(
       />
     </Pressable>
   );
+}
+
+export function ThreadListManagedShelfHeader(props: ThreadListShelfHeaderProps) {
+  return <ThreadListShelfHeader {...props} kind="managed" />;
 }
 
 export const ThreadListWorkingShelfHeader = memo(function ThreadListWorkingShelfHeader(

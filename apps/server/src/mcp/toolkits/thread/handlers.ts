@@ -1,5 +1,10 @@
+import { activeBinding, isCaptainTag } from "@t3tools/contracts/threadTags";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
+import * as Captain from "../../../orchestration-v2/CaptainPolicy.ts";
+import { mail } from "../../../orchestration-v2/CaptainMailbox.ts";
 import {
   type CommandId,
   type RuntimeRequestId,
@@ -387,6 +392,41 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
+  t3_captain_mail: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { scope, caller } = yield* readCaller();
+      const p = Captain.live(scope.captainConfig, scope.captainDatabase);
+      if (
+        !p?.pilot.mailbox ||
+        !caller?.activeRunId ||
+        scope.thread?.subagent ||
+        activeBinding(p.pilot, caller)?.captain !== caller.id
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Active captain required.",
+        });
+      const worker =
+        input.action === "publish" && input.worker
+          ? (yield* readThread(ThreadId.make(input.worker), ["runs"])).projection
+          : undefined;
+      const clock = yield* Clock.Clock;
+      const value = yield* Effect.try({
+        try: () =>
+          mail(
+            p,
+            scope.environmentId,
+            caller,
+            input,
+            () => clock.currentTimeMillisUnsafe() / 1000,
+            worker,
+          ),
+        catch: (error) =>
+          new OrchestratorMcpFailure({ code: "capability_denied", message: Captain.reason(error) }),
+      });
+      return { result: yield* encodeMailbox(value).pipe(Effect.mapError(unavailable)) };
+    }),
+  ),
   t3_submit_output: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const { scope, threads } = yield* readCaller();
@@ -503,7 +543,15 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   ),
   t3_thread_organize: writesThread((input) =>
     Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
+      const { threads, projection, caller, scope } = yield* readThread(input.threadId);
+      if (
+        activeBinding(scope.captainConfig, projection.thread) &&
+        (input.action === "settle" || input.action === "snooze" || input.action === "archive")
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Managed work needs operator review or verified release.",
+        });
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       const byOwnAgent = caller?.id === projection.thread.id;
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
@@ -578,4 +626,57 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
+  t3_thread_tag: writesThread((input) =>
+    Effect.gen(function* () {
+      if (!isCaptainTag(input.tag)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "`tag` must be a triage tag: owner:<slug>, watch:<slug>, action:test|merge|review|unblock|approve|inspect, scope:small|exploration, release:<slug>, or verified:<slug>. A slug matches [a-z0-9][a-z0-9_-]{0,47}.",
+        });
+      }
+      const expectedUpdatedAt = DateTime.make(input.expectedUpdatedAt);
+      if (Option.isNone(expectedUpdatedAt)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "`expectedUpdatedAt` must be the thread's `updatedAt` from `t3_thread_list`.",
+        });
+      }
+      const { threads, projection, caller, scope } = yield* readThread(input.threadId);
+      if (
+        !activeBinding(scope.captainConfig, projection.thread) ||
+        !projection.thread.captainId ||
+        projection.thread.captainId !== caller?.id ||
+        !caller?.activeRunId ||
+        scope.thread?.subagent
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Active captain required.",
+        });
+      const result = yield* threads
+        .dispatch({
+          type: "thread.tag.set",
+          ...(caller?.id === projection.thread.id ? { selfRegistration: true } : {}),
+          commandId: yield* newCommandId(),
+          threadId: projection.thread.id,
+          tag: input.tag,
+          tagged: input.action === "add",
+          expectedUpdatedAt: DateTime.toUtc(expectedUpdatedAt.value),
+        })
+        .pipe(Effect.provideService(Captain.TagActor, caller), Effect.mapError(dispatchFailure));
+      // The result carries the new updatedAt, so a second tag needs no fresh list.
+      const shell = yield* threads
+        .getThreadShell(projection.thread.id)
+        .pipe(Effect.mapError(unavailable));
+      const thread = shell ?? projection.thread;
+      return {
+        sequence: result.sequence,
+        tags: thread.tags ?? [],
+        updatedAt: DateTime.formatIso(thread.updatedAt),
+      };
+    }),
+  ),
 });
+
+const encodeMailbox = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));

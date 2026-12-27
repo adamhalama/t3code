@@ -4668,12 +4668,13 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       : [],
   });
   const shells: ReadonlyArray<OrchestrationV2ThreadShell> = [
-    shell("thread:a-snoozed", "project:a", true),
+    { ...shell("thread:a-snoozed", "project:a", true), tags: ["owner:neon"] },
     {
       ...shell("thread:a-awake", "project:a", false),
       title: "Re\u0301sume\u0301 parser fix",
+      tags: ["watch:neon", "action:review"],
     },
-    shell("thread:b-snoozed", "project:b", true, true, true),
+    { ...shell("thread:b-snoozed", "project:b", true, true, true), tags: ["owner:sol"] },
     {
       ...shell("thread:a-awaiting-command", "project:a", false),
       activityRunStatus: null,
@@ -4683,6 +4684,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       ...shell("thread:c-settled", "project:c", false),
       settledOverride: "settled",
       settledAt: DateTime.makeUnsafe("2026-01-02T00:00:00Z"),
+      tags: ["owner:neon", "verified:neon", "neon-owner"],
     },
     {
       ...shell("thread:c-awaiting-command", "project:c", false),
@@ -4901,6 +4903,47 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       assert.deepStrictEqual(
         listed.threads.map((thread) => thread.threadId),
         ["thread:a-awaiting-command"],
+      );
+    }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("filters by captain tag before paging, settled threads included", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const first = yield* mcp.listThreads(client, {
+        allProjects: true,
+        captain: "neon",
+        limit: 2,
+      });
+      assert.deepStrictEqual(
+        [
+          first.threads.map((thread) => [thread.threadId, thread.tags]),
+          first.total,
+          first.nextCursor,
+        ],
+        [
+          [
+            ["thread:a-snoozed", ["owner:neon"]],
+            ["thread:a-awake", ["watch:neon", "action:review"]],
+          ],
+          3,
+          2,
+        ],
+      );
+      const second = yield* mcp.listThreads(client, {
+        allProjects: true,
+        captain: "neon",
+        cursor: 2,
+        limit: 2,
+      });
+      assert.deepStrictEqual(
+        second.threads.map((thread) => [thread.threadId, thread.settled, thread.updatedAt]),
+        [["thread:c-settled", true, DateTime.formatIso(shells[4]!.updatedAt)]],
+      );
+      const untagged = yield* mcp.listThreads(client, { projectId: ProjectId.make("project:a") });
+      assert.deepStrictEqual(
+        untagged.threads.find((thread) => thread.threadId === "thread:a-awaiting-command")?.tags,
+        [],
       );
     }).pipe(Effect.provide(service)),
   );

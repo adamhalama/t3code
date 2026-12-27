@@ -279,6 +279,8 @@ export type ProjectionThreadPullRequests = Pick<
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
+  | "tags"
+  | "captainId"
   | "id"
   | "projectId"
   | "branch"
@@ -2092,6 +2094,8 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 
 const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
+  tags: fields.tags,
+  captainId: fields.captainId,
   handoff: fields.handoff,
   activeProviderThreadId: fields.activeProviderThreadId,
   delegatedFrom: fields.delegatedFrom,
@@ -2772,6 +2776,7 @@ export function threadShellFromProjection(
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.group ? { group: projection.thread.group } : {}),
+    ...(projection.thread.captainId ? { captainId: projection.thread.captainId } : {}),
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
     ...(projection.thread.toolOverrides === undefined
       ? {}
@@ -3055,6 +3060,7 @@ function shellFromState(input: {
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.group ? { group: input.state.thread.group } : {}),
+    ...(input.state.thread.captainId ? { captainId: input.state.thread.captainId } : {}),
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
     ...(input.state.thread.toolOverrides === undefined
       ? {}

@@ -285,6 +285,9 @@ it.live("bounds concurrent first launches to one thread per command and replays 
 
         const replayed = yield* launches.launch(request);
         assert.equal(replayed.threadId, threadId);
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(launches.launch({ ...request, captain: "source" }))),
+        );
 
         const listed = yield* threads.listProjectThreads({
           projectId,

@@ -1,0 +1,149 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable SQLite files for the synchronous transaction boundary.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { describe, it, expect } from "@effect/vitest";
+import { activeBinding, PILOT_OFF } from "@t3tools/contracts/threadTags";
+import * as Captain from "./CaptainPolicy.ts";
+import { mail, type MailInput } from "./CaptainMailbox.ts";
+
+const source = { name: "source", project: "s", captain: "src" };
+const atlas = { name: "atlas", project: "a", captain: "atl" };
+const pilot = {
+  ...PILOT_OFF,
+  mode: "active" as const,
+  mailbox: true,
+  reminders: true,
+  roster: [source, atlas],
+};
+function fixture() {
+  const folder = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "captain-"));
+  const policy = {
+    pilot,
+    env: "local",
+    database: NodePath.join(folder.path, "mail.sqlite"),
+    projects: { source, atlas },
+  };
+  const call = (row: typeof source, input: typeof MailInput.Type, now = 1) =>
+    mail(policy, "local", { id: row.captain, projectId: row.project }, input, () => now);
+  const ask = () => call(atlas, { action: "ask", topic: "source", request: "one", text: "value?" });
+  return { policy, call, ask, [Symbol.dispose]: () => folder.remove() };
+}
+describe("Captain pilot", () => {
+  it("binds by server thread identity and project even when tags go missing", () => {
+    const t = { id: "worker", projectId: "s", captainId: "src" };
+    expect(activeBinding(pilot, t)).toBe(source);
+    expect(activeBinding(pilot, { ...t, projectId: "a" })).toBeUndefined();
+    expect(
+      activeBinding(pilot, { id: "worker", projectId: "s", tags: ["owner:source"] }),
+    ).toBeUndefined();
+    for (const mode of ["observe", "off"] as const) {
+      expect(activeBinding({ ...pilot, mode }, t)).toBeUndefined();
+      expect(Captain.live({ ...pilot, mode }, "unused")).toBeUndefined();
+    }
+  });
+  it("refuses a reassigned handle, wrong environment and unauthorized calls", () => {
+    using f = fixture();
+    f.ask();
+    const other = { ...source, captain: "replacement" };
+    expect(() => f.call(other, { action: "pull" })).toThrow(/registered captain/);
+    expect(() => Captain.transaction({ ...f.policy, env: "elsewhere" }, () => null)).toThrow();
+    expect(() =>
+      Captain.transaction(
+        {
+          ...f.policy,
+          projects: { source: other, atlas },
+          pilot: { ...pilot, roster: [other, atlas] },
+        },
+        () => null,
+      ),
+    ).toThrow();
+    expect(() =>
+      Captain.authorizeTag(
+        f.policy,
+        { id: "atl", projectId: "a" },
+        { id: "job", projectId: "s", captainId: "src", tags: ["owner:source"] },
+        "scope:small",
+        true,
+      ),
+    ).toThrow();
+    expect(f.call(source, { action: "pull" })).toHaveLength(1);
+  });
+  it("revokes a reserved reminder when mail is picked up and fences expired claims", () => {
+    using f = fixture();
+    f.ask();
+    f.ask();
+    const p = f.policy;
+    expect(Captain.reserve(p, "source", "run", 60)).toBeUndefined();
+    const notice = Captain.reserve(p, "source", "run", 61)!;
+    expect(Captain.reminderCurrent(p, "src", "run", notice, 62)).toBe(true);
+    expect(
+      Captain.reminderCurrent(
+        { ...p, pilot: { ...pilot, reminders: false } },
+        "src",
+        "run",
+        notice,
+        62,
+      ),
+    ).toBe(false);
+    expect(Captain.reserve(p, "source", "run", 62)).toBeUndefined();
+    expect(f.call(source, { action: "pull" }, 64)).toMatchObject([{ claim: 1 }]);
+    expect(Captain.reminderCurrent(p, "src", "run", notice, 65)).toBe(false);
+    expect(Captain.reserve(p, "source", "after-expiry", 365)).toBeUndefined();
+    expect(f.call(source, { action: "pull" }, 365)).toMatchObject([{ claim: 2 }]);
+    const answer = { action: "answer" as const, request: "one", text: "73" };
+    expect(() => f.call(source, { ...answer, claim: 1 }, 366)).toThrow();
+    f.call(source, { ...answer, claim: 2 }, 367);
+    expect(f.call(atlas, { action: "pull" }, 368)).toMatchObject([
+      { card: { reply: "73", digest: "direct:src" } },
+    ]);
+    const ack = { action: "ack" as const, request: "one", claim: 1, text: "checked" };
+    expect(() => f.call(atlas, { ...ack, digest: "wrong" }, 369)).toThrow();
+    f.call(atlas, { ...ack, digest: "direct:src" }, 370);
+    expect(f.call(atlas, { action: "pull" }, 371)).toEqual([]);
+  });
+  it("excludes guard refusals and counts uncertain delivery against the budget", () => {
+    using f = fixture();
+    f.ask();
+    for (let i = 0; i < 7; i++) {
+      const id = Captain.reserve(f.policy, "source", "turn-" + i, 61 + i * 301);
+      expect(id).toBeDefined();
+      Captain.transaction(f.policy, (db) =>
+        db
+          .prepare("UPDATE notice SET status=? WHERE id=?")
+          .run(i < 4 ? "skipped" : "uncertain", id!),
+      );
+    }
+    expect(Captain.reserve(f.policy, "source", "last", 3000)).toBeUndefined();
+  });
+  it.each(["expired", "revoked"])(
+    "withdraws %s coordination evidence before any scheduler tick",
+    (terminate) => {
+      using f = fixture();
+      f.call(source, {
+        action: "invite",
+        topic: "source",
+        objective: "check",
+        lead: "atlas",
+        text: "check",
+      });
+      f.call(atlas, { action: "pull" });
+      f.call(atlas, { action: "accept", objective: "check", claim: 1 });
+      f.call(atlas, {
+        action: "ask",
+        topic: "source",
+        request: "two",
+        objective: "check",
+        text: "what?",
+      });
+      f.call(source, { action: "pull" });
+      f.call(source, { action: "answer", request: "two", text: "73", claim: 1 });
+      if (terminate === "revoked")
+        f.call(source, { action: "revoke", topic: "source", objective: "check" });
+      const now = terminate === "expired" ? 3601 : 2;
+      expect(f.call(atlas, { action: "pull" }, now)).toEqual([]);
+      expect(() => f.call(atlas, { action: "inspect", topic: "source" }, now)).toThrow();
+      expect(Captain.reserve(f.policy, "atlas", "idle", now + 100)).toBeUndefined();
+    },
+  );
+});

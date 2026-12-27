@@ -1,3 +1,4 @@
+import * as Captain from "../../../orchestration-v2/CaptainPolicy.ts";
 import {
   CommandId,
   GitRefName,
@@ -417,6 +418,40 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
+      const policy =
+        input.captain === undefined
+          ? undefined
+          : Captain.live(scope.captainConfig, scope.captainDatabase);
+      if (input.captain !== undefined && !policy)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Captain management is off.",
+        });
+      if (policy)
+        yield* Effect.try({
+          try: () => {
+            Captain.requirePolicy(
+              !scope.thread?.subagent &&
+                caller?.activeRunId &&
+                !input.notifyOnCompletion &&
+                input.message?.trim() &&
+                !input.scratch,
+              "active captain and local worker brief required.",
+            );
+            Captain.launch(
+              policy,
+              scope.environmentId,
+              caller,
+              input.projectId ?? caller.projectId,
+              input.captain,
+            );
+          },
+          catch: (error) =>
+            new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: Captain.reason(error),
+            }),
+        });
       const projectId =
         input.scratch === true
           ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
@@ -440,6 +475,16 @@ const launchesThread = McpToolAccess.startsThreads(
       const launchedModel =
         launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
       const replaying = launchedModel !== undefined;
+      if (
+        launched &&
+        replaying &&
+        (launched.captainId !== (input.captain ? caller?.id : undefined) ||
+          (input.captain && !launched.tags?.includes("owner:" + input.captain)))
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "A launch retry must preserve captain enrollment.",
+        });
       if (launched !== null && replaying && launched.projectId !== projectId)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -679,6 +724,7 @@ const launchesThread = McpToolAccess.startsThreads(
         projectId,
         ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
         title: firstLineTitle(input.title) ?? input.title,
+        ...(input.captain === undefined ? {} : { captain: input.captain }),
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         ...(input.generateTitle === true ? {} : { titleRenamed: true }),
         modelSelection,
@@ -714,6 +760,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? {}
           : { workflowRun: input.workflowRun }),
       }).pipe(
+        Effect.provideService(Captain.TagActor, caller),
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
             return new OrchestratorMcpFailure({

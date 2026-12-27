@@ -38,6 +38,7 @@ import {
 import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
+import { CaptainSlug } from "./threadTags.ts";
 import {
   ThreadGroup,
   OrchestrationV2Actor,
@@ -450,6 +451,11 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   snoozed: Schema.optional(Schema.Boolean),
   includeSubagents: Schema.optional(Schema.Boolean),
   archived: Schema.optional(Schema.Boolean),
+  captain: Schema.optional(
+    CaptainSlug.annotate({
+      description: "Only threads tagged `owner:<captain>` or `watch:<captain>`.",
+    }),
+  ),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
 });
@@ -504,6 +510,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
   group: Schema.optional(ThreadGroup),
+  /** Absent from linked environments that predate it. */
+  tags: Schema.optional(Schema.Array(Schema.String)),
   /** Absent from linked environments that predate it. */
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
@@ -715,6 +723,7 @@ export const OrchestratorMcpThreadReadPage = Schema.Struct({
 export type OrchestratorMcpThreadReadPage = typeof OrchestratorMcpThreadReadPage.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
+  ifIdleRunId: Schema.optional(RunId),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,

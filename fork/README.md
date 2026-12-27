@@ -196,6 +196,8 @@ One-time repository setup:
 
 ## Patch surface
 
+See [Captain management](features/captains/README.md) for per-server rollout, visibility, mailbox policy, rollback and upstream checks. Its hooks span thread launch, MCP, projection, scheduling and settlement in the server, shared contracts and thread lists, web Labs and sidebar, and the standard mobile list. Upstream now ships Ctrl+Tab support. The fork mounts one MRU switcher and retains the shared keybinding remap.
+
 Upstream files the fork changes. Every hunk is marked with a `fork:` comment; all values come from
 `forkIdentity.ts`. Test files updated for the new identity values carry a `// fork:` header.
 

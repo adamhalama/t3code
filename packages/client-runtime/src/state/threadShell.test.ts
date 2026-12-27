@@ -10,6 +10,7 @@ import type {
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -38,6 +39,7 @@ const remoteEnvironmentId = EnvironmentId.make("remote-environment-v2");
 const otherProjectId = ProjectId.make("other-project");
 
 function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environmentId]) {
+  const pilot = Atom.make(DEFAULT_SERVER_SETTINGS);
   const connectionPhaseAtom = Atom.family((_environmentId: EnvironmentId) =>
     Atom.make<EnvironmentConnectionPhase>("connected"),
   );
@@ -75,6 +77,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     ),
   });
   return {
+    pilot,
     registry: AtomRegistry.make(),
     snapshotAtom,
     catalogValueAtom,
@@ -89,6 +92,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       shellStateAtom,
       threadFamilyAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
+      pilotSettingsAtom: () => pilot,
       threadGroupsEnabledAtom,
     }),
   };
@@ -442,7 +446,7 @@ describe("v2 thread shell lists", () => {
   });
 
   it("rolls a side chat's questions and approvals up to its parent row", () => {
-    const { registry, threads, snapshotAtom } = makeHarness();
+    const { registry, threads, snapshotAtom, pilot } = makeHarness();
     const root = v2ThreadShell;
     const sideChat = {
       ...root,
@@ -482,6 +486,37 @@ describe("v2 thread shell lists", () => {
           },
         ],
       });
+
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      captainPilot: {
+        ...DEFAULT_SERVER_SETTINGS.captainPilot,
+        mode: "active" as const,
+        sidebar: true,
+        roster: [{ name: "alpha", project: root.projectId, captain: root.id }],
+      },
+    };
+    const quiet = threads.quietThreadShellsAtom;
+    const unmount = registry.mount(quiet);
+    const first = () => registry.get(quiet).find((t) => t.id === root.id);
+    for (const review of [{ tags: ["action:review"] }, { hasActionableProposedPlan: true }]) {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [root, { ...sideChat, ...review }],
+      });
+      expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+      registry.set(pilot, settings);
+      expect(first()?.captainView).toBe("alpha");
+      expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");
+      expect(registry.get(inputs).map((child) => child.id)).toEqual([sideChat.id]);
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [root, sideChat] });
+      expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
+      expect(first()?.isCaptain).toBe(true);
+      registry.set(pilot, DEFAULT_SERVER_SETTINGS);
+      expect(first()?.captainView).toBeUndefined();
+      expect(first()?.isCaptain).toBe(false);
+    }
+    unmount();
 
     withRequest("user_input");
     expect(registry.get(parent)?.pendingSubagentRequest).toBe("user_input");

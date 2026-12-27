@@ -1,3 +1,4 @@
+import * as Captain from "./orchestration-v2/CaptainPolicy.ts";
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
@@ -405,6 +406,7 @@ export class ServerSettingsService extends Context.Service<
 
     /** The administrator's policy as clients see it; absent when unmanaged. */
     readonly managedPolicy?: ManagedPolicySummary | undefined;
+    readonly captainDatabase?: string;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
@@ -1050,6 +1052,7 @@ function fallbackTextGenerationProvider(
 }
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "captainPilot",
   "backgroundActivity",
   "automaticGitFetchInterval",
   "providerHealthRefreshInterval",
@@ -1819,6 +1822,25 @@ const make = Effect.gen(function* () {
             managedBy: managedPolicy?.organization,
           });
         }
+        // fork: reject a recycled name or thread before enabling its routing. Always allow Off.
+        if (patch.captainPilot && vettedProviders.settings.captainPilot.mode === "active") {
+          yield* Effect.try({
+            try: () => {
+              const policy = Captain.live(
+                vettedProviders.settings.captainPilot,
+                settingsPath + ".captains.sqlite",
+              );
+              Captain.requirePolicy(policy, "Register a captain first.");
+              Captain.transaction(policy, () => undefined);
+            },
+            catch: (cause) =>
+              new ServerSettingsError({
+                settingsPath,
+                operation: "write-file",
+                cause: Captain.reason(cause),
+              }),
+          });
+        }
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(
           current,
@@ -2008,6 +2030,7 @@ const make = Effect.gen(function* () {
   });
 
   return {
+    captainDatabase: settingsPath + ".captains.sqlite",
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),

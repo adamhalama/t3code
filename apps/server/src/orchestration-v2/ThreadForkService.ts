@@ -1,3 +1,4 @@
+import { hasCaptainPrefix } from "@t3tools/contracts/threadTags";
 import { ContextTransferId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2Actor,
@@ -107,6 +108,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const {
         delegatedFrom: _delegatedFrom,
         launchedFrom: _launchedFrom,
+        captainId: _captainId,
+        captainTagsChangedAtMs: _review,
         workflowRun: _workflowRun,
         handoff: _handoff,
         movedSubagentBranches: _movedSubagentBranches,
@@ -119,6 +122,9 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
         ...inherited,
+        ...(_captainId && inherited.tags
+          ? { tags: inherited.tags.filter((tag) => !hasCaptainPrefix(tag)) }
+          : {}),
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(

@@ -602,6 +602,98 @@ describe("Working shelf (beta)", () => {
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
 
+    it("supports Inspect ordering and pinning while rejecting cross-tier and Agent-managed drops", () => {
+      const captainItems: readonly SidebarListItem[] = [
+        marker("pinned-header"),
+        row("p1", "pinned"),
+        marker("pinned-divider"),
+        marker("attention-header"),
+        row("a1", "active"),
+        row("a2", "active"),
+        marker("inspect-header"),
+        row("i1", "inspect"),
+        row("i2", "inspect"),
+        marker("working-header"),
+        row("w1", "working"),
+        marker("managed-header"),
+        row("m1", "managed"),
+        marker("settled-header"),
+        row("s1", "settled"),
+      ];
+
+      // Drops into Agent-managed are rejected, and dragging from Agent-managed cannot reorder.
+      expect(resolveSidebarDropTarget(captainItems, "a1", "m1")).toBeNull();
+      expect(resolveSidebarDropTarget(captainItems, "i1", "m1")).toBeNull();
+      expect(resolveSidebarDropTarget(captainItems, "m1", "a1")).toBeNull();
+      expect(resolveSidebarDropVerb("active", "managed")).toBeNull();
+      expect(resolveSidebarDropVerb("inspect", "managed")).toBeNull();
+
+      // Cross-tier drags between Needs you (active) and Inspect are rejected because placement is tag/runtime-driven.
+      expect(resolveSidebarDropTarget(captainItems, "a1", "i1")).toBeNull();
+      expect(resolveSidebarDropTarget(captainItems, "i1", "a1")).toBeNull();
+      expect(resolveSidebarDropVerb("active", "inspect")).toBeNull();
+      expect(resolveSidebarDropVerb("inspect", "active")).toBeNull();
+
+      // Reorder within Inspect works and stays scoped to Inspect rows.
+      const reorderInspect = resolveSidebarDropTarget(captainItems, "i1", "i2");
+      expect(reorderInspect).toMatchObject({
+        section: "inspect",
+        activeOrder: ["i2", "i1"],
+      });
+      expect(resolveSidebarDropVerb("inspect", "inspect")).toBeNull();
+
+      // Inspect rows can still be dragged into Pinned or Settled.
+      expect(resolveSidebarDropTarget(captainItems, "i1", "p1")).toMatchObject({
+        section: "pinned",
+        pinnedOrder: ["i1", "p1"],
+      });
+      expect(resolveSidebarDropTarget(captainItems, "i1", "s1")).toMatchObject({
+        section: "settled",
+      });
+      expect(resolveSidebarDropVerb("inspect", "pinned")).toBe("pin");
+      expect(resolveSidebarDropVerb("inspect", "settled")).toBe("settle");
+      expect(resolveSidebarDropVerb("pinned", "inspect")).toBe("unpin");
+      expect(resolveSidebarDropVerb("settled", "inspect")).toBe("unsettle");
+      expect(resolveSidebarDropVerb("snoozed", "inspect")).toBe("wake");
+      expect(resolveSidebarDropVerb("managed", "pinned")).toBeNull();
+
+      // Reordering within Inspect emits a move-active plan updating activeOrderKey.
+      const inspectPlan = planSidebarThreadDrop({
+        activeKey: "i1",
+        activeSection: "inspect",
+        target: reorderInspect!,
+        pinnedOrder: ["p1"],
+        activeOrder: ["i1", "i2"],
+        pinnedKeysById: new Map([["p1", "m"]]),
+        activeKeysById: new Map([
+          ["i1", "d"],
+          ["i2", "h"],
+        ]),
+        reorderableKeys: new Set(["p1", "i1", "i2"]),
+      });
+      expect(inspectPlan.kind).toBe("move-active");
+      if (inspectPlan.kind === "move-active") {
+        expect(inspectPlan.assignments.map(({ id }) => id)).toEqual(["i1"]);
+        expect(inspectPlan.assignments[0]!.orderKey > "h").toBe(true);
+      }
+
+      // Dragging an Inspect row into Pinned produces a pin plan.
+      const pinFromInspect = planSidebarThreadDrop({
+        activeKey: "i1",
+        activeSection: "inspect",
+        target: resolveSidebarDropTarget(captainItems, "i1", "p1")!,
+        pinnedOrder: ["p1"],
+        activeOrder: ["i1", "i2"],
+        pinnedKeysById: new Map([["p1", "m"]]),
+        activeKeysById: new Map([
+          ["i1", "d"],
+          ["i2", "h"],
+        ]),
+        reorderableKeys: new Set(["p1", "i1", "i2"]),
+      });
+      expect(pinFromInspect.kind).toBe("pin");
+    });
+
     describe("thread groups", () => {
       const member = (key: string, group: string, hidden = false): SidebarListItem => ({
         kind: "thread",

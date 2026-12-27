@@ -1317,6 +1317,13 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
 });
 
 const threadSendCommand = Command.make("send", {
+  ifIdleRun: Flag.String("if-idle-run").pipe(
+    Flag.withSchema(RunId),
+    Flag.withDescription(
+      "Only send if this run is still the latest completed turn and the thread is idle. Never answer a question.",
+    ),
+    Flag.optional,
+  ),
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
@@ -1343,7 +1350,12 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message, flags.fresh);
+          const guard = Option.isSome(flags.ifIdleRun)
+            ? { ifIdleRunId: flags.ifIdleRun.value }
+            : {};
+          const requestId = Option.isSome(flags.ifIdleRun)
+            ? null
+            : yield* answerPendingQuestion(tools, threadId, message, flags.fresh);
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(
@@ -1367,6 +1379,7 @@ const threadSendCommand = Command.make("send", {
               message,
               mode: "queue",
               ...(flags.fresh ? { freshContext: true } : {}),
+              ...guard,
               ...output,
             },
             OrchestratorMcpThreadSendResult,

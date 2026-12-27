@@ -1,3 +1,4 @@
+import { LegacyTags } from "./CaptainPolicy.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -38,6 +39,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  PlanId,
   RuntimeRequestId,
   TurnItemId,
   ProjectId,
@@ -2363,6 +2365,329 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     return { requestId, nodeId, itemId };
   });
 
+  it.effect("guards captain self-registration, promised output and idle-only reminders", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("captain-inbox");
+      yield* seedProject({
+        projectId: ProjectId.make("inbox-project"),
+        title: "Sandbox",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      let seq = 0;
+      const id = () => CommandId.make(`inbox-${++seq}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: id(),
+        threadId,
+        projectId: ProjectId.make("inbox-project"),
+        title: "Sandbox",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const send = () =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: id(),
+          threadId,
+          messageId: MessageId.make(`inbox-msg-${seq}`),
+          text: "Try this",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+      yield* send();
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const at = DateTime.makeUnsafe(DateTime.toEpochMillis(run.requestedAt) + 10);
+      const later = DateTime.makeUnsafe(DateTime.toEpochMillis(at) + 100);
+      const update = (done: boolean) =>
+        eventSink.write({
+          commandId: id(),
+          events: [
+            {
+              id: EventId.make("inbox-event-" + seq),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: later,
+              payload: {
+                ...run,
+                status: done ? "completed" : "running",
+                startedAt: at,
+                completedAt: done ? later : null,
+                outputSchema: { type: "object" },
+              },
+            },
+          ],
+        });
+      const read = () =>
+        orchestrator.getThreadProjection(threadId).pipe(Effect.map((p) => p.thread));
+      const tag = (value: string, expectedUpdatedAt: DateTime.Utc, selfRegistration = false) =>
+        orchestrator.dispatch({
+          type: "thread.tag.set",
+          commandId: id(),
+          threadId,
+          tag: value,
+          tagged: true,
+          expectedUpdatedAt,
+          selfRegistration,
+        });
+      const remind = (ifIdleRunId: RunId) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: id(),
+          threadId,
+          messageId: MessageId.make("wake-" + seq),
+          text: "Check your mailbox",
+          attachments: [],
+          ifIdleRunId,
+          dispatchMode: { type: "queue_after_active" },
+        });
+      yield* update(false);
+      yield* remind(run.id).pipe(Effect.flip);
+      yield* tag("owner:build", at).pipe(Effect.flip);
+      yield* tag("owner:build", run.requestedAt, true).pipe(Effect.flip);
+      yield* tag("owner:build", at, true);
+      yield* tag("watch:report", at, true).pipe(Effect.flip);
+      yield* tag("action:test", at, true).pipe(Effect.flip);
+      yield* update(true);
+      yield* tag("scope:small", (yield* read()).updatedAt);
+      yield* tag("verified:build", (yield* read()).updatedAt).pipe(Effect.flip);
+      yield* eventSink.write({
+        commandId: id(),
+        events: [
+          {
+            id: EventId.make("inbox-blocked"),
+            type: "run.output-submitted",
+            threadId,
+            runId: run.id,
+            occurredAt: later,
+            payload: {
+              runId: run.id,
+              output: {
+                value: { captainOutcome: "blocked" },
+                submittedAt: DateTime.formatIso(later),
+              },
+            },
+          },
+        ],
+      });
+      yield* tag("verified:build", (yield* read()).updatedAt).pipe(Effect.flip);
+      yield* remind(RunId.make("wrong")).pipe(Effect.flip);
+      yield* remind(run.id);
+      yield* remind(run.id).pipe(Effect.flip);
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.runs.length, 2);
+      const fresh = after.runs.find((r) => r.id !== run.id)!;
+      yield* eventSink.write({
+        commandId: id(),
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("inbox-next-completed"),
+            threadId,
+            runId: fresh.id,
+            occurredAt: later,
+            payload: { ...fresh, status: "completed", startedAt: at, completedAt: later },
+          },
+        ],
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      yield* remind(fresh.id).pipe(Effect.flip);
+      const pending = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(pending.runs.length, 2);
+      assert.equal(pending.runtimeRequests.find((r) => r.id === requestId)?.status, "pending");
+    }).pipe(Effect.provideService(LegacyTags, true)),
+  );
+
+  it.effect("gates captain settlement on current receipts and reopens for human action", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("captain-sandbox");
+      yield* seedProject({
+        projectId: ProjectId.make("captain-project"),
+        title: "Sandbox",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      let seq = 0;
+      const id = () => CommandId.make(`captain-${++seq}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: id(),
+        threadId,
+        projectId: ProjectId.make("captain-project"),
+        title: "Sandbox",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const send = () =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: id(),
+          threadId,
+          messageId: MessageId.make(`captain-msg-${seq}`),
+          text: "Try this",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+      yield* send();
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        commandId: id(),
+        events: [
+          {
+            id: EventId.make("captain-done"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+      const read = () =>
+        orchestrator.getThreadProjection(threadId).pipe(Effect.map((p) => p.thread));
+      const tag = (value: string, expectedUpdatedAt: DateTime.Utc, tagged = true) =>
+        orchestrator.dispatch({
+          type: "thread.tag.set",
+          commandId: id(),
+          threadId,
+          tag: value,
+          tagged,
+          expectedUpdatedAt,
+        });
+      const settle = (snapshotAt: DateTime.Utc) =>
+        orchestrator.dispatch({
+          type: "thread.auto-settle",
+          threadId,
+          commandId: id(),
+          snapshotAt,
+        });
+      const first = (yield* read()).updatedAt;
+      yield* tag("owner:build", first);
+      yield* tag("watch:release", first).pipe(Effect.flip);
+      for (const value of ["watch:release", "scope:small", "verified:build", "release:build"]) {
+        yield* tag(value, (yield* read()).updatedAt);
+      }
+      yield* tag("owner:build", (yield* read()).updatedAt, false).pipe(Effect.flip);
+      yield* tag("watch:release", (yield* read()).updatedAt, false).pipe(Effect.flip);
+      yield* settle((yield* read()).updatedAt).pipe(Effect.flip);
+      yield* tag("release:release", (yield* read()).updatedAt);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const candidates = yield* store.getSettlementCandidates(threadId);
+      assert.equal(candidates.length, 1);
+      assert.deepEqual(candidates[0]!.tags, (yield* read()).tags);
+      const ready = candidates[0]!.updatedAt;
+      yield* tag("action:test", ready);
+      yield* settle(ready).pipe(Effect.flip);
+      assert.deepEqual((yield* read()).tags, [
+        "owner:build",
+        "watch:release",
+        "scope:small",
+        "action:test",
+      ]);
+      yield* tag("action:test", (yield* read()).updatedAt, false);
+      for (const value of ["verified:build", "release:build", "release:release"]) {
+        yield* tag(value, (yield* read()).updatedAt);
+      }
+      yield* settle((yield* read()).updatedAt);
+      assert.equal((yield* read()).settledOverride, "settled");
+      yield* tag("action:review", (yield* read()).updatedAt);
+      assert.isNull((yield* read()).settledOverride);
+      yield* tag("action:review", (yield* read()).updatedAt, false);
+      for (const value of ["verified:build", "release:build", "release:release"]) {
+        yield* tag(value, (yield* read()).updatedAt);
+      }
+      const childId = ThreadId.make("captain-side-chat");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: id(),
+        sourceThreadId: threadId,
+        targetThreadId: childId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const expectBlocked = () =>
+        Effect.gen(function* () {
+          yield* settle((yield* read()).updatedAt).pipe(Effect.flip);
+          assert.isNull((yield* read()).settledOverride);
+          yield* tag("release:release", (yield* read()).updatedAt, false);
+          yield* tag("release:release", (yield* read()).updatedAt).pipe(Effect.flip);
+        });
+      const childAction = (tagged: boolean) =>
+        Effect.gen(function* () {
+          yield* orchestrator.dispatch({
+            type: "thread.tag.set",
+            commandId: id(),
+            threadId: childId,
+            tagged,
+            tag: "action:review",
+            expectedUpdatedAt: (yield* orchestrator.getThreadProjection(childId)).thread.updatedAt,
+          });
+        });
+      const childPlan = (status: "active" | "completed") =>
+        eventSink.write({
+          events: [
+            {
+              type: "plan.updated",
+              id: EventId.make(`captain-plan-${status}`),
+              occurredAt: now,
+              threadId: childId,
+              payload: {
+                id: PlanId.make("captain-plan"),
+                threadId: childId,
+                runId: null,
+                nodeId: NodeId.make("captain-plan-node"),
+                kind: "proposed_plan",
+                status,
+                markdown: "Review this plan.",
+              },
+            },
+          ],
+        });
+      yield* childAction(true);
+      yield* expectBlocked();
+      yield* childAction(false);
+      yield* tag("release:release", (yield* read()).updatedAt);
+      yield* childPlan("active");
+      yield* expectBlocked();
+      yield* childPlan("completed");
+      yield* tag("release:release", (yield* read()).updatedAt);
+      yield* seedPendingQuestion(childId, null, { type: "message" });
+      yield* expectBlocked();
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(childId)).runtimeRequests[0]?.status,
+        "pending",
+      );
+      yield* send();
+      assert.deepEqual((yield* read()).tags, ["owner:build", "watch:release", "scope:small"]);
+    }).pipe(Effect.provideService(LegacyTags, true)),
+  );
+
   it.effect("answers an async question after its provider exits and commits the answer once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -3564,6 +3889,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
       assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
+      const reviewId = ThreadId.make("lifecycle-review");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("review-create"),
+        threadId: reviewId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.tag.set",
+        commandId: CommandId.make("review-tag"),
+        threadId: reviewId,
+        tag: "action:review",
+        tagged: true,
+        expectedUpdatedAt: (yield* orchestrator.getThreadProjection(reviewId)).thread.updatedAt,
+      });
+      yield* orchestrator
+        .dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("review-group"),
+          threadId: reviewId,
+          group: sleepers,
+        })
+        .pipe(Effect.provideService(LegacyTags, true));
+      assert.isNull((yield* orchestrator.getThreadProjection(reviewId)).thread.snoozedUntil);
       yield* settings.updateSettings({ threadGroupsEnabled: false });
       assert.isNull(yield* createdGroup("lifecycle-ungrouped-create"));
 
@@ -4512,6 +4860,74 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
       return { send, runFor, end, startedRunIds, releasedAfter, awaitHeld };
     });
+
+  it.effect("blocks captain receipts on held work and invalidates earlier receipts on resume", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("captain-held");
+      const queue = yield* queueTestThread(threadId);
+      yield* queue.send("first", "user", true);
+      yield* queue.send("later", "user", false);
+      const queued = yield* queue.runFor("later");
+      const read = () =>
+        orchestrator.getThreadProjection(threadId).pipe(Effect.map((p) => p.thread));
+      const tags = ["owner:build", "scope:small"];
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("captain-hold"),
+            occurredAt: now,
+            threadId,
+            runId: queued.id,
+            payload: { ...queued, queueHeld: true },
+          },
+          {
+            type: "thread.tags-updated",
+            id: EventId.make("captain-scope"),
+            occurredAt: now,
+            threadId,
+            payload: { ...(yield* read()), tags },
+          },
+        ],
+      });
+      yield* queue.end("first", "completed");
+      assert.isTrue((yield* queue.runFor("later")).queueHeld);
+      const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(threadId);
+      assert.equal(shell?.status, "completed");
+      yield* orchestrator
+        .dispatch({
+          type: "thread.tag.set",
+          commandId: CommandId.make("captain-held-verify"),
+          threadId,
+          tag: "verified:build",
+          tagged: true,
+          expectedUpdatedAt: (yield* read()).updatedAt,
+        })
+        .pipe(Effect.flip);
+      // Recover a saved queue produced before the receipt guard existed.
+      yield* eventSink.write({
+        events: [
+          {
+            type: "thread.tags-updated",
+            id: EventId.make("captain-legacy"),
+            occurredAt: now,
+            threadId,
+            payload: { ...(yield* read()), tags: [...tags, "verified:build", "release:build"] },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("captain-resume"),
+        threadId,
+      });
+      assert.equal((yield* queue.runFor("later")).status, "starting");
+      assert.deepEqual((yield* read()).tags, tags);
+    }).pipe(Effect.provideService(LegacyTags, true)),
+  );
 
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {

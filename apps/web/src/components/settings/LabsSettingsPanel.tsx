@@ -1,3 +1,4 @@
+import { CaptainSettings } from "./CaptainSettings";
 import {
   backgroundCompactionDescription,
   managedCapabilityDenial,
@@ -63,6 +64,7 @@ export function LabsSettingsPanel() {
         {isElectron && !isMacPlatform(navigator.platform) ? <KeepRunningInTrayRow /> : null}
         <DeleteOldToolCallsRow />
       </SettingsSection>
+      <CaptainSettings />
     </SettingsPageContainer>
   );
 }

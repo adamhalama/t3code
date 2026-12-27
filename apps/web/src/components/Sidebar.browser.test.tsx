@@ -1654,7 +1654,7 @@ describe("sidebar thread group collapse", () => {
         group,
         ...(snoozed
           ? { snoozedAt: "2026-01-01T00:00:00.000Z", snoozedUntil: "2099-01-01T00:00:00.000Z" }
-          : {}),
+          : { hasPendingApprovals: true }),
       });
 
     vi.mocked(useProjects).mockReturnValue([proj]);
@@ -1802,5 +1802,142 @@ describe("sidebar thread project name", () => {
     await expect
       .element(screen.getByRole("button", { name: "Thread 0, storefront" }))
       .toBeInTheDocument();
+  });
+});
+
+describe("captain attention sidebar", () => {
+  it("separates Needs you, Inspect, and collapsed-by-default Agent-managed with native grouping", async () => {
+    using stack = new DisposableStack();
+    for (const key of [
+      "t3code:sidebar:collapsed-groups",
+      "t3code:sidebar:managed-expanded",
+      "t3code:sidebar:working-expanded",
+      "t3code:sidebar:snoozed-expanded",
+      "t3code:sidebar:settled-expanded",
+    ]) {
+      const previous = window.localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null
+          ? window.localStorage.removeItem(key)
+          : window.localStorage.setItem(key, previous),
+      );
+      window.localStorage.removeItem(key);
+    }
+
+    const proj = project("t3code");
+    const sharedGroup = { id: "captain-group", name: "Captain Group" };
+    const taggedThread = (
+      id: string,
+      title: string,
+      tags: readonly string[],
+      extra: Partial<ReturnType<typeof makeThreadFixture>> = {},
+    ) => {
+      const fixture = makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title,
+        ...extra,
+      });
+      return { ...fixture, captainView: "test", source: { ...fixture.source, tags } };
+    };
+    const needsApproval = taggedThread("needs-approval", "Needs approval thread", [], {
+      hasPendingApprovals: true,
+    });
+    const needsReview = taggedThread(
+      "needs-review",
+      "Action tagged thread",
+      ["owner:coder", "action:review"],
+      { group: sharedGroup },
+    );
+    const inspectUnassigned = taggedThread("inspect-unassigned", "Unassigned thread", []);
+    const inspectAmbiguous = taggedThread("inspect-ambiguous", "Ambiguous ownership thread", [
+      "owner:coder",
+      "owner:reviewer",
+    ]);
+    const managedOne = taggedThread("managed-1", "Quiet agent thread", ["owner:captain"], {
+      group: sharedGroup,
+    });
+    const pinned = taggedThread("pinned-result", "Pinned result", ["owner:coder"], {
+      group: sharedGroup,
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const managedTwo = taggedThread("managed-2", "Quiet worker thread", ["owner:coder"]);
+
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      needsApproval,
+      needsReview,
+      inspectUnassigned,
+      inspectAmbiguous,
+      managedOne,
+      managedTwo,
+      pinned,
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+
+    // Needs you and Inspect headings are visible with counts; Agent-managed is collapsed by default.
+    await expect.element(screen.getByText("Needs you")).toBeVisible();
+    await expect.element(screen.getByText("Inspect")).toBeVisible();
+    const managedToggle = screen.getByTestId("sidebar-managed-shelf-toggle");
+    await expect.element(managedToggle).toHaveAttribute("aria-expanded", "false");
+    expect(managedToggle.element().textContent).toContain("Agent-managed");
+    expect(managedToggle.element().textContent).toContain("2");
+
+    // Needs you and Inspect threads show their reasons while quiet Agent-managed rows stay hidden.
+    await expect.element(screen.getByText("Needs approval thread")).toBeVisible();
+    await expect.element(screen.getByText("Action tagged thread")).toBeVisible();
+    await expect.element(screen.getByText("Unassigned thread")).toBeVisible();
+    await expect.element(screen.getByText("Ambiguous ownership thread")).toBeVisible();
+    expect(screen.container.querySelector('[data-thread-item$="managed-1"]')).toBeNull();
+    expect(screen.container.querySelector('[data-thread-item$="managed-2"]')).toBeNull();
+
+    const reasonText = (id: string) =>
+      screen.container
+        .querySelector(`[data-thread-item$="${id}"] [data-testid="sidebar-captain-reason"]`)
+        ?.textContent?.trim();
+    expect(reasonText("needs-approval")).toBe("Approve");
+    expect(reasonText("needs-review")).toBe("Review");
+    expect(reasonText("inspect-unassigned")).toBe("Unassigned");
+    expect(reasonText("inspect-ambiguous")).toBe("Check ownership");
+
+    // Expanding Agent-managed reveals quiet threads with owner badges and independent group state.
+    await userEvent.click(managedToggle);
+    await expect.element(managedToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Quiet worker thread")).toBeVisible();
+    expect(reasonText("managed-2")).toBe("coder");
+
+    const managedGroupHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:managed:captain-group"]',
+    )!;
+    const activeGroupHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:captain-group"]',
+    )!;
+    expect(managedGroupHeading).not.toBeNull();
+    expect(activeGroupHeading).not.toBeNull();
+    const pinnedHeading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:pinned:captain-group"]',
+    )!;
+    await userEvent.click(pinnedHeading);
+    await expect.element(pinnedHeading).toHaveAttribute("aria-expanded", "false");
+    expect(activeGroupHeading.getAttribute("aria-expanded")).toBe("true");
+    await expect.element(screen.getByText("Action tagged thread")).toBeVisible();
   });
 });

@@ -1,3 +1,4 @@
+import { UserRoundIcon } from "lucide-react";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -172,12 +173,8 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
-// fork: Ctrl+Tab recent thread switcher
-import { useRecentThreadRowState } from "../../fork/recentThreads/recentThreadsStore";
-import {
-  RecentThreadRowBadge,
-  recentThreadRowClassName,
-} from "../../fork/recentThreads/RecentThreadRowBadge";
+
+import { resolveCaptainRowReason } from "./captainSidebar";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -339,6 +336,8 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  captainSectionLabel,
+  captainReason,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -357,6 +356,8 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  captainSectionLabel?: string | null | undefined;
+  captainReason?: string | null | undefined;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -475,6 +476,14 @@ function SidebarThreadTooltip({
             />
             <div className="min-w-0 truncate text-foreground/75">
               {terminalProcessLabel(terminalProcessCount, m)}
+            </div>
+          </div>
+        ) : null}
+        {captainReason && captainSectionLabel ? (
+          <div className="flex min-w-0 items-center gap-2 text-foreground/80">
+            <UserRoundIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate">
+              {captainSectionLabel} · {captainReason}
             </div>
           </div>
         ) : null}
@@ -901,6 +910,8 @@ type SidebarThreadRowProps = {
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
+  /** Shared captain placement reason for active-tier rows (Needs you / Inspect / Agent-managed). */
+  captainReason?: string | null | undefined;
   variantAction: SidebarSweepAction;
   settlementSupported: boolean;
   snoozeSupported: boolean;
@@ -1051,7 +1062,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
-  const recentSwitch = useRecentThreadRowState(threadKey); // fork: Ctrl+Tab switcher
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1142,6 +1152,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isSelected,
   });
   const isWokeStatus = topStatus?.icon === "woke";
+  const captainDisplay = resolveCaptainRowReason({
+    section: props.section,
+    reason: props.captainReason,
+    topStatusIcon: topStatus?.icon ?? null,
+    isLimited: status === "limited",
+  });
+  const captainSectionLabel =
+    props.section === "active"
+      ? gt({ context: "sidebar section" })`Needs you`
+      : props.section === "inspect"
+        ? gt({ context: "sidebar section" })`Inspect`
+        : props.section === "managed"
+          ? gt({ context: "sidebar section" })`Agent-managed`
+          : null;
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -1180,6 +1204,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       branchMismatch={branchMismatch}
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
+      captainSectionLabel={captainSectionLabel}
+      captainReason={props.captainReason}
     />
   );
 
@@ -1298,19 +1324,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
   const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
-  // fork: while the Ctrl+Tab switcher is open its number badge takes the time slot
-  const jumpHintLabel = snoozeMenuOpen || recentSwitch !== null ? null : props.jumpLabel;
-  const recentBadge =
-    recentSwitch === null ? null : (
-      <RecentThreadRowBadge
-        state={recentSwitch}
-        statusIcon={
-          topStatus ? (
-            <TopStatusIcon icon={topStatus.icon} className={cn("size-3.5", topStatus.className)} />
-          ) : null
-        }
-      />
-    );
+  const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
     if (!url) return;
@@ -1348,7 +1362,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
-    recentThreadRowClassName(recentSwitch), // fork: Ctrl+Tab switcher highlight
   );
   const sortable = props.sortable;
   const sortableRootProps = sortable
@@ -1386,7 +1399,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
+    statusLabel: pendingSync
+      ? gt`Pending`
+      : captainDisplay?.replacesStatusSlot
+        ? captainDisplay.label
+        : (topStatus?.label ?? captainDisplay?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -1668,6 +1685,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
+  ) : captainDisplay?.replacesStatusSlot ? (
+    <span
+      data-testid="sidebar-captain-reason"
+      className={cn(
+        "inline-flex max-w-28 items-center gap-1 truncate",
+        captainDisplay.icon !== null && "font-medium",
+        captainDisplay.className,
+      )}
+    >
+      {captainDisplay.icon !== null ? (
+        <TopStatusIcon icon={captainDisplay.icon} className="size-4" />
+      ) : null}
+      <span className="truncate">{captainDisplay.label}</span>
+    </span>
   ) : topStatus ? (
     <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
   ) : null;
@@ -2038,6 +2069,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
+            {captainDisplay && !captainDisplay.replacesStatusSlot ? (
+              <span
+                data-testid="sidebar-captain-reason"
+                className="max-w-24 shrink-0 truncate rounded bg-accent/60 px-1.5 py-0.5 text-2xs font-medium text-sidebar-muted-foreground"
+              >
+                {captainDisplay.label}
+              </span>
+            ) : null}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
@@ -2051,8 +2090,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   "relative flex h-6 shrink-0 items-center justify-end",
                   outline ? "-ml-2.5 *:not-empty:ml-2.5" : "ml-auto min-w-8",
                   props.sweepAction !== null && "hidden",
-                  (jumpHintLabel || recentSwitch !== null) && // fork
-                    JUMP_HINT_SLOT_CLASS_NAME,
+                  jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
                 )}
               >
                 <span
@@ -2077,6 +2115,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       {/* The clock tells a wake time from an age at a glance. */}
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
+                    </span>
+                  ) : inFolder && captainDisplay?.replacesStatusSlot ? (
+                    <span
+                      data-testid="sidebar-captain-reason"
+                      className={cn(
+                        "inline-flex max-w-24 items-center gap-1 truncate text-xs",
+                        captainDisplay.icon !== null && "font-medium",
+                        captainDisplay.className,
+                      )}
+                    >
+                      {captainDisplay.icon !== null ? (
+                        <TopStatusIcon icon={captainDisplay.icon} className="size-3" />
+                      ) : null}
+                      <span className="truncate">{captainDisplay.label}</span>
                     </span>
                   ) : (inFolder || isWokeStatus) && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
@@ -2182,7 +2234,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   </span>
                 )}
                 {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
-                {recentBadge}
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}
@@ -2271,8 +2322,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 className={cn(
                   "group/sidebar-status-slot relative ml-auto flex h-5 shrink-0 items-stretch justify-end text-xs",
                   props.sweepAction !== null && "hidden",
-                  (jumpHintLabel || recentSwitch !== null) && // fork
-                    JUMP_HINT_SLOT_CLASS_NAME,
+                  jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
                 )}
               >
                 <span
@@ -2358,7 +2408,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   </span>
                 ) : null}
                 {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
-                {recentBadge}
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}

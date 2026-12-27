@@ -1,0 +1,374 @@
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { expire, endGrant } from "./CaptainStore.ts";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import type { PilotThread } from "@t3tools/contracts/threadTags";
+import { actor, requirePolicy as check, transaction, type Policy } from "./CaptainPolicy.ts";
+import * as Schema from "effect/Schema";
+
+const text = Schema.NonEmptyString.check(Schema.isMaxLength(4096));
+export const MailInput = Schema.Struct({
+  action: Schema.Literals([
+    "directory",
+    "publish",
+    "seal",
+    "invite",
+    "revoke",
+    "history",
+    "follow",
+    "unfollow",
+    "inspect",
+    "pull",
+    "accept",
+    "ask",
+    "answer",
+    "ack",
+  ]),
+  topic: Schema.optional(text),
+  worker: Schema.optional(text),
+  lead: Schema.optional(text),
+  request: Schema.optional(text),
+  objective: Schema.optional(text),
+  text: Schema.optional(text),
+  digest: Schema.optional(text),
+  claim: Schema.optional(Schema.Int),
+});
+type Input = typeof MailInput.Type;
+
+export function mail(
+  p: Policy,
+  env: string,
+  thread: Parameters<typeof actor>[2],
+  input: Input,
+  clock: () => number,
+  worker?: { thread: PilotThread; runs: readonly OrchestrationV2Run[] },
+) {
+  check(p.pilot.mailbox, "mailbox disabled.");
+  const who = actor(p, env, thread);
+  return transaction(p, (db) => {
+    // Acquire the transaction before checking grants that may expire during lock contention.
+    const now = clock();
+    const { action, request: key = "", topic = "", objective, claim, text, digest } = input;
+    expire(db, now);
+    const event = (kind: string, item: string, detail = "", sender = who) =>
+      db
+        .prepare("INSERT INTO event(at,actor,kind,item,detail) VALUES(?,?,?,?,?)")
+        .run(now, sender, kind, item, detail);
+    const post = (kind: string, id: string, to: string) => {
+      const item = kind + "/" + id;
+      db.prepare(
+        "INSERT INTO mail(id,recipient,kind,posted,state,available) VALUES(?,?,?,?,'open',?)",
+      ).run(item, to, kind, now, now);
+      event("posted", item, to, "Mailbox");
+    };
+    const consume = (id: string) => {
+      check(
+        claim &&
+          db
+            .prepare(
+              "UPDATE mail SET state='archived',deadline=NULL WHERE id=? AND recipient=? AND state='claimed' AND claims=? AND deadline>?",
+            )
+            .run(id, who, claim, now).changes === 1,
+        "wrong or expired receipt.",
+      );
+      event("archived", id);
+    };
+    const active = (id: string, lead: string, subject: string) =>
+      db
+        .prepare(
+          "SELECT 1 FROM objective WHERE id=? AND lead=? AND topic=? AND state='active' AND (until_at IS NULL OR until_at>?)",
+        )
+        .get(id, lead, subject, now);
+    const holds = (subject: string) =>
+      db
+        .prepare(
+          "SELECT id FROM request WHERE topic=? AND state IN ('pending','answered') ORDER BY id",
+        )
+        .all(subject)
+        .map((row) => row.id);
+    const ok = { recorded: true };
+    if (action === "history")
+      return db
+        .prepare("SELECT at,kind,item,detail FROM event WHERE actor=? ORDER BY seq DESC LIMIT 50")
+        .all(who);
+    if (action === "publish") {
+      const run = latestExecutedRun(worker?.runs ?? []);
+      const value = run?.output?.value;
+      check(
+        worker &&
+          worker.thread.captainId === thread?.id &&
+          worker.thread.projectId === thread?.projectId &&
+          worker.thread.tags?.includes("owner:" + who) &&
+          run?.status === "completed" &&
+          value &&
+          typeof value === "object" &&
+          "captainOutcome" in value &&
+          value.captainOutcome === "delivered" &&
+          "digest" in value &&
+          typeof value.digest === "string" &&
+          /^[a-f0-9]{64}$/.test(value.digest) &&
+          value.digest === digest &&
+          text?.trim() &&
+          /^[a-z0-9_-]{1,48}\/[a-zA-Z0-9_-]{1,80}$/.test(topic) &&
+          topic.startsWith(who + "/"),
+        "publish name/result with a current delivered worker digest and review notes.",
+      );
+      const prior = db.prepare("SELECT * FROM topic WHERE name=?").get(topic);
+      if (prior) {
+        check(
+          prior.worker === worker.thread.id &&
+            prior.run_id === run.id &&
+            prior.digest === digest &&
+            prior.output === text,
+          "conflicting result.",
+        );
+        return ok;
+      }
+      check(
+        !db.prepare("SELECT 1 FROM topic WHERE worker=? AND state!='sealed'").get(worker.thread.id),
+        "seal the previous result first.",
+      );
+      db.prepare(
+        "INSERT INTO topic(name,owner,worker,run_id,digest,output) VALUES(?,?,?,?,?,?)",
+      ).run(topic, who, worker.thread.id, run.id, digest, text!);
+      event("published", topic, digest);
+      return ok;
+    }
+    if (action === "directory")
+      return {
+        topics: db
+          .prepare("SELECT name,owner,state FROM topic")
+          .all()
+          .filter((t) => Object.hasOwn(p.projects, String(t.owner))),
+        captains: Object.keys(p.projects),
+        you: who,
+        follows: db
+          .prepare("SELECT topic FROM follow WHERE who=? AND (until_at IS NULL OR until_at>?)")
+          .all(who, now),
+        depends: db
+          .prepare(
+            "SELECT id,topic,state FROM request WHERE sender=? AND state IN ('pending','answered')",
+          )
+          .all(who),
+        coordinates: db
+          .prepare(
+            "SELECT id,topic FROM objective WHERE lead=? AND state='active' AND (until_at IS NULL OR until_at>?)",
+          )
+          .all(who, now),
+      };
+    if (action === "pull") {
+      const items = db
+        .prepare(
+          "SELECT id,claims,state FROM authorized_mail WHERE recipient=? AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
+        )
+        .all(who, now, now, now);
+      return items.map((m) => {
+        if (m.state === "open") {
+          db.prepare("UPDATE mail SET state='claimed',claims=claims+1,deadline=? WHERE id=?").run(
+            now + 300,
+            m.id!,
+          );
+          event("read", String(m.id), String(Number(m.claims) + 1));
+        }
+        const id = String(m.id).slice(String(m.id).indexOf("/") + 1);
+        const card = String(m.id).startsWith("offer/")
+          ? db
+              .prepare("SELECT id AS objective,topic,goal,until_at FROM objective WHERE id=?")
+              .get(id)
+          : db
+              .prepare(
+                "SELECT r.id AS request,r.sender,r.recipient,r.topic,r.question,r.reply,r.evidence AS digest,r.objective,t.output FROM request r JOIN topic t ON t.name=r.topic WHERE r.id=?",
+              )
+              .get(id);
+        return {
+          ...(card ? { card } : {}),
+          id: m.id,
+          claim: Number(m.claims) + Number(m.state === "open"),
+        };
+      });
+    }
+    if (action === "accept") {
+      check(
+        objective &&
+          db
+            .prepare(
+              "UPDATE objective SET state='active' WHERE id=? AND lead=? AND state='offered' AND (until_at IS NULL OR until_at>?)",
+            )
+            .run(objective, who, now).changes === 1,
+        "no live invitation.",
+      );
+      consume("offer/" + objective);
+      event(
+        "coordinates",
+        objective,
+        String(db.prepare("SELECT topic FROM objective WHERE id=?").get(objective)?.topic),
+      );
+      return ok;
+    }
+    const r = db.prepare("SELECT * FROM request WHERE id=?").get(key);
+    const subject = action === "answer" || action === "ack" ? String(r?.topic) : topic;
+    const t = db
+      .prepare("SELECT name,owner,state,digest,output FROM topic WHERE name=?")
+      .get(subject);
+    check(t && typeof t.owner === "string", "unknown topic.");
+    const owner = t.owner;
+    check(Object.hasOwn(p.projects, owner), "owner unavailable.");
+    if (action === "seal") {
+      check(
+        owner === who &&
+          topic !== who &&
+          !holds(topic).length &&
+          !db
+            .prepare("SELECT 1 FROM objective WHERE topic=? AND state IN ('offered','active')")
+            .get(topic),
+        "only the owner can seal a result after all dependencies close.",
+      );
+      if (t.state !== "sealed") {
+        db.prepare("UPDATE topic SET state='sealed' WHERE name=?").run(topic);
+        event("sealed", topic);
+      }
+      return ok;
+    }
+    if (action === "invite" || action === "revoke") {
+      check(
+        owner === who &&
+          t.state === "open" &&
+          objective &&
+          /^[a-zA-Z0-9_-]{1,100}$/.test(objective),
+        "open topic and unique objective required.",
+      );
+      if (action === "revoke") {
+        check(
+          db
+            .prepare(
+              "SELECT 1 FROM objective WHERE id=? AND topic=? AND state IN ('offered','active')",
+            )
+            .get(objective, topic),
+          "no live invitation.",
+        );
+        endGrant(db, objective, "revoked", now);
+      } else {
+        check(
+          input.lead && input.lead !== who && Object.hasOwn(p.projects, input.lead) && text?.trim(),
+          "choose a peer and goal.",
+        );
+        db.prepare("INSERT INTO objective VALUES(?,?,?,?,?,'offered')").run(
+          objective,
+          input.lead,
+          topic,
+          text!,
+          now + 3600,
+        );
+        event("invited", objective, topic);
+        post("offer", objective, input.lead);
+      }
+      return ok;
+    }
+    if (action === "follow" || action === "unfollow") {
+      if (action === "follow") {
+        check(t.state === "open" && owner !== who, "not followable.");
+        if (
+          db.prepare("INSERT OR IGNORE INTO follow(who,topic) VALUES(?,?)").run(who, topic).changes
+        )
+          event("follows", topic, "ongoing");
+      } else if (db.prepare("DELETE FROM follow WHERE who=? AND topic=?").run(who, topic).changes)
+        event("unfollowed", topic);
+      return ok;
+    }
+    if (action === "inspect") {
+      check(
+        owner === who ||
+          db
+            .prepare(
+              "SELECT 1 FROM follow WHERE topic=? AND who=? AND (until_at IS NULL OR until_at>?)",
+            )
+            .get(topic, who, now) ||
+          db
+            .prepare(
+              "SELECT 1 FROM objective WHERE topic=? AND lead=? AND state='active' AND (until_at IS NULL OR until_at>?)",
+            )
+            .get(topic, who, now) ||
+          db
+            .prepare(
+              "SELECT 1 FROM request WHERE topic=? AND sender=? AND objective IS NULL AND state IN ('pending','answered')",
+            )
+            .get(topic, who),
+        "no active interest.",
+      );
+      return t;
+    }
+    check(/^[a-zA-Z0-9_-]{1,100}$/.test(key), "invalid request id.");
+    if (action === "ask") {
+      check(who !== owner && text && text.trim(), "peer question required.");
+      if (objective !== undefined)
+        check(active(objective, who, topic), "outside coordination scope.");
+      if (r) {
+        check(
+          r.sender === who &&
+            r.topic === topic &&
+            r.recipient === owner &&
+            r.objective === (objective ?? null) &&
+            r.question === text,
+          "conflicting request.",
+        );
+        return { state: r.state };
+      }
+      check(t.state === "open", "topic closed.");
+      db.prepare(
+        "INSERT INTO request(id,sender,recipient,topic,objective,question,state) VALUES(?,?,?,?,?,?,'pending')",
+      ).run(key, who, owner, topic, objective ?? null, text);
+      event("depends", key, topic + " / " + owner);
+      post("ask", key, owner);
+      return ok;
+    }
+    check(
+      r && r.recipient === owner && typeof r.sender === "string" && typeof t.digest === "string",
+      "verified result required.",
+    );
+    if (action === "answer") {
+      check(who === owner && text?.trim(), "owner answer required.");
+      if (r.state === "answered" || r.state === "received") {
+        check(r.reply === text, "conflicting reply.");
+        return ok;
+      }
+    } else {
+      check(
+        r.sender === who && digest === r.evidence && digest === t.digest,
+        "wrong reader or digest.",
+      );
+      if (r.state === "received") return ok;
+    }
+    if (r.objective !== null)
+      check(
+        typeof r.objective === "string" && active(r.objective, r.sender, subject),
+        "outside coordination scope.",
+      );
+    if (action === "answer") {
+      check(r.state === "pending" && text, "request inactive.");
+      consume("ask/" + key);
+      db.prepare("UPDATE request SET state='answered',reply=?,evidence=? WHERE id=?").run(
+        text,
+        t.digest,
+        key,
+      );
+      event("answered", key, t.digest);
+      post("reply", key, r.sender);
+    } else {
+      check(r.state === "answered", "reply inactive.");
+      check(text?.trim(), "record what you verified.");
+      event("confirmed", key, text);
+      consume("reply/" + key);
+      db.prepare("UPDATE request SET state='received' WHERE id=?").run(key);
+      event("received", key, t.digest);
+      if (
+        typeof r.objective === "string" &&
+        !db
+          .prepare("SELECT 1 FROM request WHERE objective=? AND state IN ('pending','answered')")
+          .get(r.objective)
+      ) {
+        db.prepare("UPDATE objective SET state='completed' WHERE id=?").run(r.objective);
+        event("completed", r.objective, subject);
+      }
+    }
+    return ok;
+  });
+}

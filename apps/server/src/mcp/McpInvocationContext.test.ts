@@ -104,3 +104,29 @@ it("acts at an administrator's ceiling for a client approved above it", () => {
     ).runtimeModeCeiling,
   ).toBe("auto");
 });
+
+it.effect(
+  "lets a thread cache captain tools before enrollment without listing them for outside clients or subagents",
+  () =>
+    Effect.gen(function* () {
+      const thread = {
+        threadId: ThreadId.make("planner"),
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      };
+      const visible = (caller: McpInvocationContext.McpInvocationScope["thread"]) =>
+        Effect.sync(McpInvocationContext.captainCandidate).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("local"),
+            requestNamespace: "session",
+            thread: caller,
+            client: undefined,
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 1,
+          }),
+        );
+      expect(yield* visible(thread)).toBe(true);
+      expect(yield* visible({ ...thread, subagent: true })).toBe(false);
+      expect(yield* visible(undefined)).toBe(false);
+    }),
+);

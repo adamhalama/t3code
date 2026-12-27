@@ -1,3 +1,4 @@
+import { activeBinding, hasCaptainPrefix } from "@t3tools/contracts/threadTags";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -6,7 +7,7 @@ import {
 import { resolveProjectScripts, settleProjectScript } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
-import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type RunId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
@@ -51,6 +52,8 @@ import {
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
+import * as Captain from "./CaptainPolicy.ts";
+import { captainMaySettle } from "./captainTags.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
@@ -244,7 +247,9 @@ function pullRequestSettles(
 export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
+  captain = false,
 ): boolean {
+  if (captain && (!captainMaySettle(thread) || isSnoozed(thread, nowMs))) return false;
   if (thread.archivedAt !== null || thread.settledOverride === "settled") return false;
   if (
     thread.settledOverride === "active" &&
@@ -296,6 +301,7 @@ export function resolveAutoSettlementAt(input: {
   readonly autoSettleAfterDays: number | null;
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
+  readonly captain?: boolean;
 }): DateTime.Utc | null {
   const { thread } = input;
   let pullRequest = input.pullRequest;
@@ -336,7 +342,9 @@ export function resolveAutoSettlementAt(input: {
   } else if (links.length > 0) {
     pullRequest = latestOwnedPullRequest(thread, links, branchLink) ?? input.pullRequest;
   }
-  if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
+  if (!isAutoSettlementCandidate(thread, input.nowMs, input.captain)) return null;
+  if (input.captain && thread.tags?.some(hasCaptainPrefix))
+    return pullRequest === null ? thread.updatedAt : null;
   const activityAtMs = threadActivityAtMs(thread);
   if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
     return DateTime.makeUnsafe(activityAtMs);
@@ -385,6 +393,7 @@ function autoSettlementSettingsKey(
   settings: import("@t3tools/contracts/settings").ServerSettings,
 ): string {
   return JSON.stringify([
+    settings.captainPilot,
     settings.sidebarAutoSettleOnMerge,
     settings.sidebarAutoSettleAfterDays,
     settings.sidebarAutoSettleKeepPullRequests,
@@ -472,16 +481,26 @@ export const make = Effect.gen(function* () {
       if (nowMs - readAtMs >= QUIET_SYNC_INTERVAL_MS) quietOpenReadAt.delete(key);
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
-    const candidates = threads.filter(
-      (thread) =>
+    const candidates = threads.filter((thread) => {
+      const binding = activeBinding(settings.captainPilot, thread);
+      if (binding)
+        return (
+          !!thread.captainId &&
+          settings.captainPilot.settlement &&
+          settings.captainPilot.mailbox &&
+          isAutoSettlementCandidate(thread, nowMs, true)
+        );
+
+      return (
         (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
-        isAutoSettlementCandidate(thread, nowMs),
-    );
+        isAutoSettlementCandidate(thread, nowMs)
+      );
+    });
 
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
-        if (settlesWithoutTimer(thread)) {
+        if (settlesWithoutTimer(thread) && !activeBinding(settings.captainPilot, thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
           // The store returns a subagent once its parent is done, or once its own run ended and
@@ -497,15 +516,16 @@ export const make = Effect.gen(function* () {
           return null;
         }
         // thread.auto-settle does not recheck settings, so read them per decision; reads are cached.
-        const currentSettings = resolveProjectSettings(
-          yield* settingsService.getSettings,
-          thread.projectId,
-        ).settings;
+        const current = yield* settingsService.getSettings;
+        const registered = !!activeBinding(settings.captainPilot, thread);
+        if (registered !== !!activeBinding(current.captainPilot, thread)) return null;
+        const currentSettings = resolveProjectSettings(current, thread.projectId).settings;
         const decisionNow = yield* DateTime.now;
         const settledAt = resolveAutoSettlementAt({
           thread,
           pullRequest,
           nowMs: DateTime.toEpochMillis(decisionNow),
+          captain: registered,
           autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
@@ -514,13 +534,15 @@ export const make = Effect.gen(function* () {
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
         const uuid = yield* random.uuidV4();
-        yield* orchestrator.dispatch({
-          type: "thread.auto-settle",
-          commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
-          threadId: thread.id,
-          snapshotAt: thread.updatedAt,
-          settledAt,
-        });
+        yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
+            threadId: thread.id,
+            snapshotAt: thread.updatedAt,
+            settledAt,
+          })
+          .pipe(Effect.provideService(Captain.PilotSettlement, registered));
         return null;
       },
       (effect, thread) =>
@@ -540,13 +562,15 @@ export const make = Effect.gen(function* () {
     const lookupCandidates = (yield* Effect.forEach(
       candidates,
       (thread) => {
-        if (settlesWithoutTimer(thread)) return settleThread(thread, null);
+        if (settlesWithoutTimer(thread) && !activeBinding(settings.captainPilot, thread))
+          return settleThread(thread, null);
         const projectSettings = resolveProjectSettings(settings, thread.projectId).settings;
         // Skip no-op decisions; actual settlement still reads fresh settings before dispatch.
         const settledAt = resolveAutoSettlementAt({
           thread,
           pullRequest: null,
           nowMs,
+          captain: !!activeBinding(settings.captainPilot, thread),
           autoSettleAfterDays: projectSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: projectSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: projectSettings.sidebarAutoSettleKeepPullRequests,
@@ -1140,6 +1164,10 @@ export const make = Effect.gen(function* () {
         return retryHeldSettleScripts.pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.metadata-updated":
         return retryHeldSettleScripts;
+      case "thread.tags-updated":
+        return event.payload.tags?.some(hasCaptainPrefix)
+          ? enqueueThread(event.threadId)
+          : Effect.void;
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
       case "thread.issue-synced":
@@ -1188,9 +1216,99 @@ export const make = Effect.gen(function* () {
     }
   };
 
+  // Only the server owning these thread IDs can wake them. A restart, changed
+  // run or loss of eligibility starts the full grace period over.
+  const idleSince = new Map<string, { run: string; since: number }>();
+  const checkMail = Effect.gen(function* () {
+    const config = (yield* settingsService.getSettings).captainPilot;
+    if (config.mode !== "active" || !config.mailbox || !config.reminders || !config.roster.length) {
+      idleSince.clear();
+      return;
+    }
+    const p = Captain.live(config, settingsService.captainDatabase);
+    if (!p) return;
+    for (const id of idleSince.keys())
+      if (!config.roster.some((c) => c.captain === id)) idleSince.delete(id);
+    for (const row of config.roster) {
+      const threadId = ThreadId.make(row.captain);
+      const shell = yield* projections.getThreadShell(threadId);
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      if (
+        !shell ||
+        shell.projectId !== row.project ||
+        shell.deletedAt ||
+        shell.archivedAt ||
+        shell.status !== "completed" ||
+        !shell.latestRunId ||
+        shell.settledAt ||
+        shell.activeRunId ||
+        shell.pendingRuntimeRequest ||
+        shell.pendingGuestMessageCount ||
+        shell.pendingBackgroundTasks?.length ||
+        shell.hasActionableProposedPlan ||
+        shell.settledOverride === "settled" ||
+        shell.tags?.some((t) => t.startsWith("action:")) ||
+        isSnoozed(shell, now) ||
+        (yield* projections.getHeldQueuedRuns(threadId)).length > 0 ||
+        (yield* orchestrator.nestedRequestPending(threadId))
+      ) {
+        idleSince.delete(threadId);
+        continue;
+      }
+      const idle = idleSince.get(threadId);
+      if (!idle || idle.run !== shell.latestRunId) {
+        idleSince.set(threadId, { run: shell.latestRunId, since: now });
+        continue;
+      }
+      if (now - idle.since < 60_000) continue;
+      const notice = Captain.reserve(p, row.name, idle.run, now / 1000);
+      if (!notice) continue;
+      idleSince.delete(threadId);
+      const result = yield* Effect.exit(
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make("captain:reminder:" + threadId + ":" + notice),
+            messageId: MessageId.make("captain:reminder:" + threadId + ":" + notice),
+            threadId,
+            text: Captain.reminder,
+            attachments: [],
+            ifIdleRunId: shell.latestRunId,
+            dispatchMode: { type: "queue_after_active" },
+          })
+          .pipe(Effect.provideService(Captain.PilotWake, notice)),
+      );
+      const status =
+        result._tag === "Success"
+          ? "delivered"
+          : Cause.pretty(result.cause).includes("Idle reminder skipped")
+            ? "skipped"
+            : "uncertain";
+      Captain.transaction(p, (db) =>
+        db.prepare("UPDATE notice SET status=? WHERE id=?").run(status, notice),
+      );
+    }
+  });
   const start: ThreadSettlementServiceV2["Service"]["start"] = Effect.fn(
     "ThreadSettlementServiceV2.start",
   )(function* () {
+    yield* forkParked(
+      checkMail.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => {
+            idleSince.clear();
+            return Effect.logWarning(
+              "Captain mailbox unavailable. No reminders until the next successful check.",
+            );
+          },
+        ),
+        Effect.repeat(Schedule.spaced("10 seconds")),
+        Effect.asVoid,
+      ),
+    );
     const settingsChanges = yield* settingsService.subscribeChanges;
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
     const events = orchestrator.streamReactorEvents("withTurnItems");

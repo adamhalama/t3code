@@ -203,13 +203,16 @@ export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
 
 // Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
 
-export type SidebarSection = ThreadListSection;
+export type SidebarSection = ThreadListSection | "inspect" | "managed";
 
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
 
 export type SidebarListMarker =
   | "pinned-header"
+  | "attention-header"
   | "active-placeholder"
+  | "inspect-header"
+  | "managed-header"
   | "settled-placeholder"
   | "pinned-divider"
   | "working-header"
@@ -250,6 +253,8 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     const item = items[i]!;
     if (item.kind !== "marker") continue;
     if (item.marker === "pinned-divider") section = "active";
+    else if (item.marker === "inspect-header") section = "inspect";
+    else if (item.marker === "managed-header") section = "managed";
     else if (item.marker === "working-header") section = "working";
     else if (item.marker === "snoozed-header") section = "snoozed";
     else if (item.marker === "settled-header") section = "settled";
@@ -258,7 +263,7 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
 }
 
 type SidebarDropTarget = {
-  readonly section: "pinned" | "active" | "settled";
+  readonly section: "pinned" | "active" | "inspect" | "settled";
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
   /** The headings and threads of the target section, in the order the drop gives them. */
@@ -325,18 +330,29 @@ export function resolveSidebarDropTarget(
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
   const section = sectionAtSidebarSlot(moved, at);
-  if (section === "working" || section === "snoozed") return null;
+  if (section === "working" || section === "managed" || section === "snoozed") return null;
+  if (active.section === "working" || active.section === "managed") return null;
   if (active.kind === "group" && (section !== active.section || section === "settled")) return null;
+  if (
+    (active.section === "active" && section === "inspect") ||
+    (active.section === "inspect" && section === "active")
+  ) {
+    return null;
+  }
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
+  const inspectOrder: string[] = [];
   const pinnedRows: string[] = [];
   const activeRows: string[] = [];
+  const inspectRows: string[] = [];
   let listsGroup = active.kind === "group" || active.group !== undefined;
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
       if (item.marker === "pinned-divider") currentSection = "active";
+      else if (item.marker === "inspect-header") currentSection = "inspect";
       else if (
+        item.marker === "managed-header" ||
         item.marker === "working-header" ||
         item.marker === "snoozed-header" ||
         item.marker === "settled-header"
@@ -344,10 +360,17 @@ export function resolveSidebarDropTarget(
         break;
       continue;
     }
-    (currentSection === "pinned" ? pinnedRows : activeRows).push(item.key);
-    if (item.kind === "thread")
-      (currentSection === "pinned" ? pinnedOrder : activeOrder).push(item.key);
-    else if (currentSection === section) listsGroup = true;
+    if (currentSection === "pinned") {
+      pinnedRows.push(item.key);
+      if (item.kind === "thread") pinnedOrder.push(item.key);
+    } else if (currentSection === "active") {
+      activeRows.push(item.key);
+      if (item.kind === "thread") activeOrder.push(item.key);
+    } else if (currentSection === "inspect") {
+      inspectRows.push(item.key);
+      if (item.kind === "thread") inspectOrder.push(item.key);
+    }
+    if (item.kind === "group" && currentSection === section) listsGroup = true;
   }
   const before = moved[at - 1];
   const after = moved[at + block.length];
@@ -368,28 +391,31 @@ export function resolveSidebarDropTarget(
     .slice(at + block.length)
     .find((item, index, rest) =>
       item.kind === "marker"
-        ? !item.marker.endsWith("-placeholder")
+        ? !item.marker.endsWith("-placeholder") && item.marker !== "attention-header"
         : item.kind === "thread" || inGroup(rest[index + 1], item.group),
     );
-  // Active lists groups before ungrouped threads, so a row cannot land on the other side of that line.
+  // Active and Inspect list groups before ungrouped threads, so a row cannot land on the other side of that line.
   const crosses =
     group === null
       ? below?.kind === "group" || (below?.kind === "thread" && !loose(below))
       : loose(before);
-  if (section === "active" && crosses) return null;
+  const isActiveTier = section === "active" || section === "inspect";
+  if (isActiveTier && crosses) return null;
   // The first member of a row's unit: the row itself, or the first member of its group.
   const lead = (index: number, step: 1 | -1): string | null => {
     const item = moved[index];
     if (!item) return null;
     if (item.kind === "marker") {
-      // The Pinned label and the placeholders sit inside a section, before its rows. A drop on
-      // one still has the section's first row as its bound; without it the keys sort last.
-      return item.marker === "pinned-header" || item.marker.endsWith("-placeholder")
+      // The Pinned/Needs-you labels and the placeholders sit inside a section, before its rows.
+      // A drop on one still has the section's first row as its bound; without it the keys sort last.
+      return item.marker === "pinned-header" ||
+        item.marker === "attention-header" ||
+        item.marker.endsWith("-placeholder")
         ? lead(index + step, step)
         : null;
     }
-    // In Active, a unit is bounded only by units of its own kind.
-    if (section === "active" && loose(item) === (group !== null)) return lead(index + step, step);
+    // In Active and Inspect, a unit is bounded only by units of its own kind.
+    if (isActiveTier && loose(item) === (group !== null)) return lead(index + step, step);
     if (loose(item)) return item.key;
     let first = index;
     while (inGroup(moved[first - 1], item.group!)) first -= 1;
@@ -416,8 +442,15 @@ export function resolveSidebarDropTarget(
     ...(at === activeIndex && group === own ? { stays: true as const } : {}),
     section,
     pinnedOrder,
-    activeOrder,
-    rows: section === "pinned" ? pinnedRows : section === "active" ? activeRows : [],
+    activeOrder: section === "inspect" ? inspectOrder : activeOrder,
+    rows:
+      section === "pinned"
+        ? pinnedRows
+        : section === "active"
+          ? activeRows
+          : section === "inspect"
+            ? inspectRows
+            : [],
     group,
     ...(listsGroup && section !== "settled"
       ? {
@@ -464,9 +497,20 @@ export function resolveSidebarDropVerb(
   from: SidebarSection,
   to: SidebarSection | null,
 ): SidebarDropVerb | null {
-  if (to === null || to === from || to === "working" || to === "snoozed") return null;
+  if (
+    to === null ||
+    to === from ||
+    from === "working" ||
+    from === "managed" ||
+    to === "working" ||
+    to === "managed" ||
+    to === "snoozed"
+  )
+    return null;
   if (to === "pinned") return "pin";
   if (to === "settled") return "settle";
+  if ((from === "active" && to === "inspect") || (from === "inspect" && to === "active"))
+    return null;
   if (from === "pinned") return "unpin";
   if (from === "settled") return "unsettle";
   return "wake";
@@ -535,7 +579,8 @@ function orderKeysWithin(
   if (before === undefined || after === undefined) return null;
   const taken = new Set(keysById.values());
   // Leave space above the first Active row for future returns.
-  const topKey = section === "active" ? activeOrderKeyAt(Date.now()) : null;
+  const topKey =
+    section === "active" || section === "inspect" ? activeOrderKeyAt(Date.now()) : null;
   let lower =
     before === null && topKey !== null && (after === null || topKey < after) ? topKey : before;
   const keys: string[] = [];
@@ -595,7 +640,8 @@ export function planSidebarThreadDrop(input: {
   } = input;
   // An unpinned member of a pinned group has a section other than its row's. Without this, a
   // drop back on its own place would pin it.
-  if (activeSection === "working" || target.stays) return { kind: "none" };
+  if (activeSection === "working" || activeSection === "managed" || target.stays)
+    return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
     return { kind: "none" };
   }
@@ -677,7 +723,10 @@ export function planSidebarThreadDrop(input: {
       movedId: activeKey,
       writableIds: writable,
       // Leave space above the first Active row for future returns.
-      topKey: target.section === "active" ? activeOrderKeyAt(Date.now()) : null,
+      topKey:
+        target.section === "active" || target.section === "inspect"
+          ? activeOrderKeyAt(Date.now())
+          : null,
     });
     if (assignments.some(({ id }) => !writable.has(id))) return null;
 
@@ -686,11 +735,12 @@ export function planSidebarThreadDrop(input: {
     const assignedIds = new Set(assignments.map(({ id }) => id));
     let hasFrozenKeylessBefore = false;
     let hasAssignedBefore = false;
+    const isTargetActive = target.section === "active" || target.section === "inspect";
     for (const id of order) {
       const isFrozenKeyless = !writable.has(id) && keysById.get(id) == null;
       const isAssigned = assignedIds.has(id);
       if (
-        (target.section === "active" && isFrozenKeyless && hasAssignedBefore) ||
+        (isTargetActive && isFrozenKeyless && hasAssignedBefore) ||
         (target.section === "pinned" && isAssigned && hasFrozenKeylessBefore)
       ) {
         return null;
@@ -703,10 +753,11 @@ export function planSidebarThreadDrop(input: {
     return assignments;
   };
   switch (target.section) {
-    case "active": {
+    case "active":
+    case "inspect": {
       const order = target.activeOrder;
       if (
-        activeSection === "active" &&
+        activeSection === target.section &&
         target.heir === undefined &&
         order.length === activeOrder.length &&
         order.every((key, index) => key === activeOrder[index])

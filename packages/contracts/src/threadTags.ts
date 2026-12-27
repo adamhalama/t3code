@@ -16,3 +16,97 @@ export type ThreadTag = typeof ThreadTag.Type;
 export const StoredThreadTags = Schema.Array(Schema.String).pipe(
   Schema.catchDecoding(() => Effect.succeedSome([])),
 );
+
+// fork: these namespaces describe the captain roster. Other tags retain their original semantics.
+export const CaptainSlug = TrimmedNonEmptyString.check(
+  Schema.makeFilter((value) =>
+    /^[a-z0-9][a-z0-9_-]{0,47}$/.test(value) ? true : "Invalid captain name.",
+  ),
+);
+const captainPrefix = /^(?:owner|watch|verified|release|action|scope):/;
+const captainMember = /^(?:owner|watch|verified|release):[a-z0-9][a-z0-9_-]{0,47}$/;
+export function isCaptainTag(tag: string): boolean {
+  return (
+    captainMember.test(tag) ||
+    /^action:(?:test|merge|review|unblock|approve|inspect)$/.test(tag) ||
+    /^scope:(?:small|exploration)$/.test(tag)
+  );
+}
+
+export const hasCaptainPrefix = (tag: string) => captainPrefix.test(tag);
+export const isCaptainReceipt = (tag: string) =>
+  tag.startsWith("verified:") || tag.startsWith("release:");
+
+export function captainRoster(tags: readonly string[]) {
+  const values = (prefix: string) =>
+    tags.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length));
+  const owners = values("owner:");
+  const owner = owners[0];
+  const watchers = values("watch:");
+  const actions = values("action:");
+  const scopes = values("scope:");
+  const members = new Set([owner, ...watchers]);
+  const valid =
+    owners.length === 1 &&
+    !!owner &&
+    !watchers.includes(owner) &&
+    scopes.length <= 1 &&
+    tags.every((t) => !hasCaptainPrefix(t) || isCaptainTag(t)) &&
+    values("verified:").every((id) => id === owner) &&
+    values("release:").every((id) => members.has(id));
+  const verified = valid && tags.includes(`verified:${owner}`);
+  const finished =
+    verified &&
+    scopes.length === 1 &&
+    actions.length === 0 &&
+    [...members].every((id) => tags.includes(`release:${id}`));
+  return { owner, watchers, actions, valid, verified, finished };
+}
+
+// A captain is a particular thread on one server. Names are display handles only.
+export const CaptainPilot = Schema.Struct({
+  mode: Schema.Literals(["off", "observe", "active"]),
+  mailbox: Schema.Boolean,
+  reminders: Schema.Boolean,
+  sidebar: Schema.Boolean,
+  settlement: Schema.Boolean,
+  roster: Schema.Array(
+    Schema.Struct({
+      name: CaptainSlug,
+      project: Schema.NonEmptyString,
+      captain: Schema.NonEmptyString,
+    }),
+  ).check(
+    Schema.isMaxLength(100),
+    Schema.makeFilter(
+      (rows) =>
+        (new Set(rows.map((r) => r.name)).size === rows.length &&
+          new Set(rows.map((r) => r.captain)).size === rows.length) ||
+        "Duplicate captain name or thread.",
+    ),
+  ),
+});
+export type CaptainPilot = typeof CaptainPilot.Type;
+export const PILOT_OFF: CaptainPilot = {
+  mode: "off",
+  mailbox: false,
+  reminders: false,
+  sidebar: false,
+  settlement: false,
+  roster: [],
+};
+export type CaptainBinding = CaptainPilot["roster"][number];
+export type PilotThread = {
+  id: string;
+  projectId: string;
+  captainId?: string | undefined;
+  tags?: readonly string[] | undefined;
+};
+export function captainBinding(p: CaptainPilot | undefined, t: PilotThread) {
+  return p?.roster.find(
+    (r) => r.project === t.projectId && (r.captain === t.id || t.captainId === r.captain),
+  );
+}
+export function activeBinding(p: CaptainPilot | undefined, t: PilotThread) {
+  return p?.mode === "active" ? captainBinding(p, t) : undefined;
+}

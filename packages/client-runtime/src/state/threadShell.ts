@@ -1,4 +1,5 @@
 import { mSource, msg, select, part } from "gt-i18n";
+import { activeBinding } from "@t3tools/contracts/threadTags";
 import type { M } from "gt-i18n";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -214,9 +215,12 @@ const rolledUpRequest = (
     : request;
 
 /** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
+const captainReviewChats = new WeakSet<OrchestrationV2ThreadShell>();
 function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (thread.lineage.sideChat !== true) return null;
-  return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
+  // A side chat has no top-level row. Keep its parent visible for review.
+  const needsReview = captainReviewChats.has(thread);
+  return requestOf(thread) ?? (needsReview || waitsOnUser(thread) ? "user_input" : null);
 }
 
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
@@ -369,6 +373,8 @@ function sameQuietThreadShell(
 ): boolean {
   return (
     previous.environmentId === next.environmentId &&
+    previous.captainView === next.captainView &&
+    previous.isCaptain === next.isCaptain &&
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
     previous.remoteWorking === next.remoteWorking &&
@@ -518,10 +524,16 @@ export function createEnvironmentThreadShellAtoms(input: {
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<string> | null>;
   /** The environment's Thread groups setting. While off, its threads read as having no group. */
+  readonly pilotSettingsAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<import("@t3tools/contracts/settings").ServerSettings | null>;
   readonly threadGroupsEnabledAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
 }) {
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
+  const reviewCopies = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
+  const names = new WeakMap<OrchestrationV2ThreadShell, string>();
+  const shown = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
   const scopedThreads = new WeakMap<
     OrchestrationV2ThreadShell,
     Map<string, EnvironmentThreadShell>
@@ -552,7 +564,12 @@ export function createEnvironmentThreadShellAtoms(input: {
         threadRuntimeIsActive(shell.runtime) ||
         shell.runtime?.status === "idle" ||
         shell.runtime?.status === "failed";
-      value = { ...shell, remoteWorking: remote && !ownState };
+      value = {
+        ...shell,
+        isCaptain: names.has(thread) && !thread.captainId,
+        captainView: names.get(thread),
+        remoteWorking: remote && !ownState,
+      };
       byEnvironment.set(key, value);
     }
     // A reconnect flips the phase of every environment at once. Idle rows keep their
@@ -581,6 +598,57 @@ export function createEnvironmentThreadShellAtoms(input: {
           let copy = ungrouped.get(thread);
           if (!copy) ungrouped.set(thread, (copy = { ...thread, group: null }));
           return copy;
+        });
+      }
+      const pilot = input.pilotSettingsAtom
+        ? get(input.pilotSettingsAtom(environmentId))?.captainPilot
+        : undefined;
+      if (pilot?.mode === "active" && pilot.sidebar && pilot.roster.length) {
+        const eligible = new Set(
+          threads
+            .filter(
+              (t) =>
+                !t.archivedAt &&
+                !t.deletedAt &&
+                !t.settledAt &&
+                t.status !== "failed" &&
+                pilot.roster.some((c) => c.captain === t.id && c.project === t.projectId),
+            )
+            .map((t) => String(t.id)),
+        );
+        const enrolled = new Set(
+          threads
+            .filter((t) => {
+              const row = activeBinding(pilot, t);
+              return row && eligible.has(row.captain);
+            })
+            .map((t) => t.id),
+        );
+        threads = threads.map((thread) => {
+          if (
+            thread.lineage.sideChat &&
+            thread.lineage.parentThreadId &&
+            enrolled.has(thread.lineage.parentThreadId) &&
+            !thread.archivedAt &&
+            (thread.hasActionableProposedPlan || thread.tags?.some((t) => t.startsWith("action:")))
+          ) {
+            let copy = reviewCopies.get(thread);
+            if (!copy) {
+              copy = { ...thread };
+              reviewCopies.set(thread, copy);
+              captainReviewChats.add(copy);
+            }
+            return copy;
+          }
+          const row = activeBinding(pilot, thread);
+          if (!row || !eligible.has(row.captain)) return thread;
+          let view = shown.get(thread);
+          if (!view || names.get(view) !== row.name) {
+            view = { ...thread };
+            shown.set(thread, view);
+            names.set(view, row.name);
+          }
+          return view;
         });
       }
       // A family changes the list and its visibility filter together. Publish inside
@@ -1168,7 +1236,11 @@ export function createEnvironmentThreadShellAtoms(input: {
     const next = hiddenThreadKeys(
       environments.map((environment) => ({
         ...environment,
-        threads: get(environmentThreadsAtom(environment.environmentId)),
+        // fork: the attention shelf owns visibility for enrolled families. A hidden tag
+        // must never swallow the only row that can show a child's approval.
+        threads: get(environmentThreadsAtom(environment.environmentId)).map((t) =>
+          names.has(t) ? { ...t, tags: [] } : t,
+        ),
       })),
     );
     if (

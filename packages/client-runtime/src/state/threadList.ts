@@ -1,3 +1,5 @@
+import { captainPlacement } from "./captainPlacement.ts";
+
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   foldSearchQuery,
@@ -197,7 +199,8 @@ export type PartitionableThread = Pick<
   | "updatedAt"
   | "activeOrderKey"
 > & {
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest">;
+  readonly captainView?: string | undefined;
+  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "tags">;
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -269,23 +272,30 @@ export function partitionThreadList<T extends PartitionableThread>(
     const isSnoozed = effectiveSnoozed(thread, { now: input.now });
     const isSettled = thread.settledOverride === "settled" && queuedThreadKeys?.has(key) !== true;
     const isPinned = thread.pinnedAt != null;
+    const managed = !!thread.captainView;
     const section = resolveThreadListSection({
       snoozed: isSnoozed,
       settled: isSettled,
       pinned: isPinned,
-      // A group stays in place while its members work, so its threads never wait in Working.
+      // Captain-managed rows can cross shelves independently of their group.
       working:
         !isSnoozed &&
         !isSettled &&
         !isPinned &&
         workingShelfEnabled &&
-        !thread.group &&
-        checkWorking(thread),
+        (!thread.group || managed === true) &&
+        checkWorking(thread) &&
+        (!managed || captainPlacement(thread).section !== "attention"),
     });
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }
 
-  placePinnedGroups(pinned, active);
+  if (pinned.some((row) => row.group)) {
+    const independent = new Set(
+      visibleThreads.flatMap((row) => (row.group && row.captainView ? [row.group.id] : [])),
+    );
+    placePinnedGroups(pinned, active, independent);
+  }
   const pinnedThreads = adjacentGroupMembers(
     input.sortSections?.pinned(pinned) ?? sortPinnedThreadsByOrderKey(pinned),
   );

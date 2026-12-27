@@ -1,5 +1,7 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
+import { activeBinding } from "@t3tools/contracts/threadTags";
+
 import {
   CommandId,
   MessageId,
@@ -1205,6 +1207,7 @@ function listItemFromShell(
     ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
+    tags: shell.tags ?? [],
     ...threadBackgroundWork(shell),
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
@@ -4258,7 +4261,8 @@ const make = Effect.gen(function* () {
         input.titleContains === undefined &&
         input.settled === undefined &&
         statuses === null &&
-        input.snoozed === undefined;
+        input.snoozed === undefined &&
+        input.captain === undefined;
       const listing = unfiltered
         ? yield* threadManagement
             .listActiveThreadPage({ projectId, cursor, limit })
@@ -4320,7 +4324,7 @@ const make = Effect.gen(function* () {
               input.snoozed !== true ||
               (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs),
           );
-        if (statuses === null && input.snoozed === undefined) {
+        if (statuses === null && input.snoozed === undefined && input.captain === undefined) {
           total = candidates.length;
           counted = candidates.slice(cursor, cursor + limit);
           page = yield* shellsOf(counted);
@@ -4328,6 +4332,15 @@ const make = Effect.gen(function* () {
           // Status and snooze state are derived from the shell.
           const filtered = (yield* shellsOf(candidates))
             .filter((thread) => statuses === null || statuses.has(threadStatus(thread)))
+            .filter(
+              (thread) =>
+                input.captain === undefined ||
+                (scope.captainConfig?.mode === "active"
+                  ? activeBinding(scope.captainConfig, thread)?.name === input.captain
+                  : (thread.tags ?? []).some(
+                      (t) => t === "owner:" + input.captain || t === "watch:" + input.captain,
+                    )),
+            )
             .filter(
               (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
             );
@@ -4556,7 +4569,18 @@ const make = Effect.gen(function* () {
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
-      const mode = input.mode ?? "auto";
+      const mode = input.mode ?? (input.ifIdleRunId === undefined ? "auto" : "queue");
+      const enrolled = activeBinding(scope.captainConfig, target.thread);
+      if (
+        enrolled &&
+        scope.captainConfig?.mailbox &&
+        (scope.thread || scope.client?.linked) &&
+        (enrolled.captain === target.thread.id || enrolled.captain !== parent?.thread.id)
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Use the captain mailbox. Direct interruption refused.",
+        });
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
@@ -4580,6 +4604,7 @@ const make = Effect.gen(function* () {
           messageId,
           text: input.message,
           attachments: [],
+          ...(input.ifIdleRunId === undefined ? {} : { ifIdleRunId: input.ifIdleRunId }),
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),

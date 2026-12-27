@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadReference,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+
 import {
   McpCapabilityUnavailableError,
   PreviewAutomationUnavailableError,
@@ -176,6 +177,8 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
+  readonly captainConfig?: import("@t3tools/contracts/threadTags").CaptainPilot | undefined;
+  readonly captainDatabase?: string | undefined;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -358,3 +361,11 @@ export const requireThreadScope = (scope: McpInvocationScope, operation: string)
   scope.thread === undefined
     ? Effect.fail(threadCallerRequired(operation))
     : Effect.succeed(scope as McpThreadInvocationScope);
+
+// fork: providers may cache the tool list for the entire life of a thread.
+// Discovery stays stable. Every call separately checks current enrollment.
+export const captainCandidate = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return !!scope?.thread && !scope.thread.subagent;
+};

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, RuntimeRequestId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -157,6 +157,44 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("only settles completed, verified work after all captains have released it", () => {
+    const tags = [
+      "owner:build",
+      "watch:report",
+      "scope:exploration",
+      "verified:build",
+      "release:build",
+      "release:report",
+    ];
+    const decide = (patch: Partial<SettlementShell>) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        thread: shell({
+          tags,
+          status: "completed",
+          latestRunId: RunId.make("one"),
+          latestRunCompletedAt: at(-1000),
+          ...patch,
+        }),
+        captain: true,
+        nowMs: NOW_MS,
+        autoSettleAfterDays: null,
+        autoSettleOnMerge: false,
+        pullRequest: null,
+      });
+    expect(decide({})).not.toBeNull();
+    for (const veto of [
+      { tags: tags.slice(0, -1) },
+      { tags: [...tags, "action:test"] },
+      { branch: "feature" },
+      { status: "failed" as const },
+      { worktreePath: "/example" },
+      { pullRequests: [persistedLink(null, at(-1))] },
+      { snoozedUntil: at(1000) },
+      { pinnedAt: at(-1) },
+      { pendingGuestMessageCount: 1 },
+    ])
+      expect(decide(veto)).toBeNull();
+  });
   it("keeps a planning thread active when the agent merges a PR from another checkout", () => {
     const link = { ...persistedLink("merged", at(-5 * 60_000)), source: "agent" as const };
     const thread = shell({

@@ -134,6 +134,7 @@ export interface ThreadLaunchInput {
   readonly toolOverrides?: ThreadToolOverrides;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
+  readonly captain?: string;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -1752,6 +1753,7 @@ const make = Effect.gen(function* () {
                 : { reviewPullRequest: input.reviewPullRequest }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
               ...(input.group === undefined ? {} : { group: input.group }),
+              ...(input.captain === undefined ? {} : { captain: input.captain }),
               ...(input.importedNativeThread === undefined
                 ? {}
                 : { importedNativeThread: input.importedNativeThread }),
@@ -1792,6 +1794,15 @@ const make = Effect.gen(function* () {
       if (committedThread?.projectId !== input.projectId) {
         return yield* verificationError("Project identity changed.");
       }
+      // fork: concurrent requests can both miss the early MCP replay check.
+      if (
+        input.captain === undefined
+          ? committedThread.captainId !== undefined
+          : !input.launchedFrom ||
+            committedThread.captainId !== input.launchedFrom.threadId ||
+            !committedThread.tags?.includes("owner:" + input.captain)
+      )
+        return yield* verificationError("Captain enrollment changed.");
       let runId: RunId | null = null;
       let messageSequence: number | undefined;
       let messageWasAlreadyAccepted = false;

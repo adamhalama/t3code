@@ -110,8 +110,43 @@ export function SidebarDragBoundary(props: {
   );
 }
 
+export function SidebarSubSectionHeader(props: {
+  marker: "attention-header" | "inspect-header";
+  label: string;
+  count: number;
+  separated?: boolean;
+}) {
+  const isInspect = props.marker === "inspect-header";
+  return (
+    <SortableSidebarMarker
+      marker={props.marker}
+      data-testid={`sidebar-${props.marker}`}
+      className={cn("relative mx-0.5 flex h-7 items-center", props.separated && "pt-1.5 h-8")}
+    >
+      <div
+        className={cn(
+          "flex w-full items-center gap-2 px-2 text-xs font-medium",
+          isInspect ? "text-sidebar-muted-foreground" : "text-sidebar-foreground/80",
+        )}
+      >
+        <span className="min-w-0 truncate">{props.label}</span>
+        <span
+          aria-hidden
+          className={cn(
+            "h-px min-w-2 flex-1",
+            isInspect ? "bg-sidebar-border/60" : "bg-sidebar-border/40",
+          )}
+        />
+        <span className="font-normal text-sidebar-muted-foreground tabular-nums">
+          {props.count}
+        </span>
+      </div>
+    </SortableSidebarMarker>
+  );
+}
+
 export function SidebarSectionHeader(props: {
-  marker: "working-header" | "snoozed-header" | "settled-header";
+  marker: "working-header" | "managed-header" | "snoozed-header" | "settled-header";
   label: string;
   /** A muted trailing count. */
   count: number;
@@ -123,9 +158,11 @@ export function SidebarSectionHeader(props: {
   const shelf =
     props.marker === "working-header"
       ? "working"
-      : props.marker === "snoozed-header"
-        ? "snoozed"
-        : "settled";
+      : props.marker === "managed-header"
+        ? "managed"
+        : props.marker === "snoozed-header"
+          ? "snoozed"
+          : "settled";
   return (
     <SortableSidebarMarker
       marker={props.marker}

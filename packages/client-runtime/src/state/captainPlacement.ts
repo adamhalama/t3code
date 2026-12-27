@@ -26,7 +26,9 @@ type Input = {
   >
 > & {
     readonly source?:
-      | Partial<Pick<EnvironmentThreadShell["source"], "tags" | "pendingRuntimeRequest">>
+      | Partial<
+          Pick<EnvironmentThreadShell["source"], "tags" | "pendingRuntimeRequest" | "captainId">
+        >
       | undefined;
   };
 
@@ -87,5 +89,8 @@ export function captainPlacement(thread: Input): {
   if (thread.captainView && thread.isCaptain && !owner)
     return { section: "managed", reason: thread.captainView };
   if (!valid) return { section: "inspect", reason: owner ? "Check ownership" : "Unassigned" };
-  return { section: "managed", reason: owner! };
+  return {
+    section: "managed",
+    reason: thread.source?.captainId && thread.captainView ? thread.captainView : owner!,
+  };
 }

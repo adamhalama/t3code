@@ -58,6 +58,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import { deliverWorkerResults } from "./CaptainMailbox.ts";
 import * as Captain from "./CaptainPolicy.ts";
+import { representsCaptain } from "@t3tools/contracts/threadTags";
 import { captainMaySettle } from "./captainTags.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
@@ -437,7 +438,7 @@ const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(fun
   );
   const destinations = new Map(
     targets
-      .filter((row) => pilot.roster.some((c) => c.captain === row.captain))
+      .filter((row) => pilot.roster.some((c) => representsCaptain(c, String(row.captain))))
       .map(
         (row) =>
           [

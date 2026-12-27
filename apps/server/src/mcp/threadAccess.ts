@@ -35,6 +35,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
+import { activeBinding, type CaptainPilot } from "@t3tools/contracts/threadTags";
 import { ownsLinked } from "../orchestration-v2/CaptainPolicy.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
@@ -269,12 +270,33 @@ export const assertTargetWithinLimits = (
 export const assertSendableThread = (
   target: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "lineage" | "creationSource" | "linkedCaptain" | "linkOrigin"
+    | "id"
+    | "lineage"
+    | "creationSource"
+    | "linkedCaptain"
+    | "linkOrigin"
+    | "projectId"
+    | "captainId"
+    | "tags"
   >,
   callerId: ThreadId | undefined,
   client: McpInvocationContext.McpClientCaller | undefined,
-) =>
-  target.linkedCaptain && !ownsLinked(target, client)
+  pilot: CaptainPilot | undefined,
+) => {
+  const enrolled = activeBinding(pilot, target);
+  if (
+    enrolled &&
+    pilot?.mailbox &&
+    (callerId || client?.linked) &&
+    (enrolled.captain === target.id || enrolled.captain !== callerId)
+  )
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Use the captain mailbox. Direct interruption refused.",
+      }),
+    );
+  return target.linkedCaptain && !ownsLinked(target, client)
     ? Effect.fail(
         new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -293,6 +315,7 @@ export const assertSendableThread = (
           }),
         )
       : Effect.void;
+};
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (

@@ -22,6 +22,7 @@ export const enrollLauncher = Effect.fn("mcp.enrollLauncher")(function* (
       if (present.project === project) return { pilot: current, name: present.name };
       break;
     }
+    if (current.roster.some((r) => r.predecessors?.some((prior) => prior.captain === id))) break;
     if (current.roster.length >= 100 || current.roster.some((r) => r.name === name)) break;
     const before: CaptainPilot = current;
     current = (yield* service

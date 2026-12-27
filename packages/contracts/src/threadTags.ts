@@ -86,18 +86,29 @@ export const CaptainPilot = Schema.Struct({
   roster: Schema.Array(
     Schema.Struct({
       automatic: Schema.optionalKey(Schema.Boolean),
+      // Historical handles stay pinned to the original thread in the mailbox.
+      predecessors: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            name: CaptainSlug,
+            captain: Schema.NonEmptyString,
+          }),
+        ).check(Schema.isMaxLength(100)),
+      ),
       name: CaptainSlug,
       project: Schema.NonEmptyString,
       captain: Schema.NonEmptyString,
     }),
   ).check(
     Schema.isMaxLength(100),
-    Schema.makeFilter(
-      (rows) =>
-        (new Set(rows.map((r) => r.name)).size === rows.length &&
-          new Set(rows.map((r) => r.captain)).size === rows.length) ||
-        "Duplicate captain name or thread.",
-    ),
+    Schema.makeFilter((rows) => {
+      const all = rows.flatMap((r) => [r, ...(r.predecessors ?? [])]);
+      return (
+        (new Set(all.map((r) => r.name)).size === all.length &&
+          new Set(all.map((r) => r.captain)).size === all.length) ||
+        "Duplicate captain name or thread."
+      );
+    }),
   ),
 });
 export type CaptainPilot = typeof CaptainPilot.Type;
@@ -110,6 +121,53 @@ export const PILOT_OFF: CaptainPilot = {
   roster: [],
 };
 export type CaptainBinding = CaptainPilot["roster"][number];
+export function representsCaptain(row: CaptainBinding, id: string | undefined) {
+  return row.captain === id || !!row.predecessors?.some((prior) => prior.captain === id);
+}
+
+// While active, a transfer can only merge complete existing families into a
+// current primary. A stale inverse transfer must never revive a predecessor.
+export function validActiveRosterChange(before: CaptainPilot, after: CaptainPilot) {
+  return before.roster.every((old) => {
+    const current = after.roster.find((r) => representsCaptain(r, old.captain));
+    if (
+      !current ||
+      current.project !== old.project ||
+      !before.roster.some(
+        (r) =>
+          r.captain === current.captain && r.name === current.name && r.project === current.project,
+      )
+    )
+      return false;
+    const family = [current, ...(current.predecessors ?? [])];
+    return [old, ...(old.predecessors ?? [])].every((member) =>
+      family.some((r) => r.name === member.name && r.captain === member.captain),
+    );
+  });
+}
+
+export function handOffCaptain(
+  p: CaptainPilot,
+  from: string,
+  to: string,
+): CaptainPilot | undefined {
+  const prior = p.roster.find((r) => r.captain === from);
+  const next = p.roster.find((r) => r.captain === to);
+  if (!prior || !next || prior === next || prior.project !== next.project) return;
+  const predecessors = [
+    ...(next.predecessors ?? []),
+    { name: prior.name, captain: prior.captain },
+    ...(prior.predecessors ?? []),
+  ];
+  if (predecessors.length > 100) return;
+  return {
+    ...p,
+    roster: p.roster
+      .filter((r) => r !== prior)
+      .map((r) => (r === next ? { ...r, predecessors } : r)),
+  };
+}
+
 export type PilotThread = {
   linkedCaptain?: unknown;
   id: string;
@@ -122,7 +180,7 @@ export function captainBinding(p: CaptainPilot | undefined, t: PilotThread) {
   return p?.roster.find(
     (r) =>
       (r.project === t.projectId && r.captain === t.id) ||
-      (t.captainId === r.captain &&
+      (representsCaptain(r, t.captainId) &&
         (r.project === t.projectId || t.tags?.includes("captain:return"))),
   );
 }

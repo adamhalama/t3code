@@ -1,4 +1,11 @@
-import { LinkedOwner, LinkedActor, LegacyTags, TagActor, ReturnMail } from "./CaptainPolicy.ts";
+import {
+  WriteSnapshot,
+  LinkedOwner,
+  LinkedActor,
+  LegacyTags,
+  TagActor,
+  ReturnMail,
+} from "./CaptainPolicy.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -2613,6 +2620,39 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             /follow-up or missing captain/,
           );
         }
+        yield* settings.updateSettings({
+          captainPilot: {
+            ...pilot,
+            roster: [
+              {
+                name: "successor",
+                captain: "replacement",
+                project: caller.projectId,
+                predecessors: [{ name: "auto", captain: caller.id }],
+              },
+            ],
+          },
+        });
+        const staleWrite = yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make("stale-captain-write"),
+            threadId,
+            senderThreadId: caller.id,
+            messageId: MessageId.make("stale-message"),
+            text: "old owner",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          })
+          .pipe(Effect.provideService(WriteSnapshot, { pilot }), Effect.flip);
+        assert.equal(staleWrite._tag, "OrchestratorCommandRejectedError");
+        assert.match(
+          String("cause" in staleWrite ? staleWrite.cause : staleWrite),
+          /Captain roster changed/,
+        );
+        assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs.length, 1);
         yield* settings.updateSettings({ captainPilot: pilot });
         yield* orchestrator.dispatch({
           type: "thread.pin",

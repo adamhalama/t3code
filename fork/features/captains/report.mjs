@@ -66,7 +66,7 @@ section(
       t.title,
       rows.find(
         (r) =>
-          r.captain === t.captain &&
+          (r.captain === t.captain || r.predecessors?.some((old) => old.captain === t.captain)) &&
           (r.project === t.project_id || JSON.parse(t.tags ?? "[]").includes("captain:return")),
       )?.name ?? "unassigned",
       state(t),
@@ -109,7 +109,7 @@ else
       "Mail",
       db
         .prepare(`select m.*,a.until_at,a.id authorized,
- (select count(*) from notice n,json_each(n.items) j where n.recipient=m.recipient and j.value=m.id and n.status!='skipped') attempts
+ (select count(*) from notice n,json_each(n.items) j where j.value=m.id and n.status!='skipped') attempts
  from mail m left join ${inbox} a on a.id=m.id order by m.posted`)
         .all()
         .map((r) => {
@@ -123,7 +123,11 @@ else
                   ? r.state
                   : !r.authorized || (r.until_at !== null && r.until_at <= now)
                     ? "expired or cancelled"
-                    : !rows.some((c) => c.name === r.recipient)
+                    : !rows.some(
+                          (c) =>
+                            c.name === r.recipient ||
+                            c.predecessors?.some((old) => old.name === r.recipient),
+                        )
                       ? "recipient removed"
                       : !enabled
                         ? "reminders off"

@@ -9,7 +9,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
-import { isCaptainReceipt } from "@t3tools/contracts/threadTags";
+import { captainBinding, type CaptainBinding } from "@t3tools/contracts/threadTags";
 
 export type Policy = {
   env: string;
@@ -17,6 +17,9 @@ export type Policy = {
   pilot: CaptainPilot;
   projects: Record<string, CaptainPilot["roster"][number]>;
 };
+export function handles(row: CaptainBinding) {
+  return [row.name, ...(row.predecessors ?? []).map((r) => r.name)];
+}
 export function live(
   pilot: CaptainPilot | undefined,
   database: string | undefined,
@@ -29,7 +32,9 @@ export function live(
       NodePath.join(NodePath.dirname(database), "environment-id"),
       "utf8",
     ).trim(),
-    projects: Object.fromEntries(pilot.roster.map((row) => [row.name, row])),
+    projects: Object.fromEntries(
+      pilot.roster.flatMap((row) => handles(row).map((name) => [name, row])),
+    ),
   };
 }
 export const acceptsLinked = (p: CaptainPilot | undefined) =>
@@ -65,6 +70,11 @@ export const ownsLinked = (
   target.linkOrigin?.sessionId === actor.sessionId &&
   actor.senderThread?.environmentId === target.linkedCaptain.environmentId &&
   actor.senderThread.threadId === target.linkedCaptain.threadId;
+// The MCP request may pause between target preflight and command dispatch.
+export const WriteSnapshot = Context.Reference<{ pilot: CaptainPilot | undefined } | undefined>(
+  "t3/captain/writeSnapshot",
+  { defaultValue: () => undefined },
+);
 export const ReturnMail = Context.Reference<boolean>("t3/captain/return", {
   defaultValue: () => false,
 });
@@ -92,12 +102,12 @@ export function reason(error: unknown) {
   return isDenied(error) ? error.message : "Captain policy: mailbox unavailable.";
 }
 export function actor(p: Policy, env: string, thread: Identity | undefined) {
-  const entry = Object.entries(p.projects).find(([, v]) => v.captain === thread?.id);
+  const entry = p.pilot.roster.find((v) => v.captain === thread?.id);
   requirePolicy(
-    env === p.env && entry && thread && entry[1].project === thread.projectId,
+    env === p.env && entry && thread && entry.project === thread.projectId,
     "registered captain required.",
   );
-  return entry[0];
+  return entry.name;
 }
 export function launch(
   p: Policy,
@@ -125,8 +135,13 @@ export function transaction<T>(p: Policy, body: (db: NodeSqlite.DatabaseSync) =>
   requirePolicy(
     rows.length > 0 &&
       names.size === rows.length &&
-      Object.entries(p.projects).every(([name, c]) =>
-        rows.some((r) => r.name === name && r.project === c.project && r.tid === c.captain),
+      p.pilot.roster.every((c) =>
+        [c, ...(c.predecessors ?? [])].every((identity) =>
+          rows.some(
+            (r) =>
+              r.name === identity.name && r.project === c.project && r.tid === identity.captain,
+          ),
+        ),
       ) &&
       db.prepare("SELECT environment FROM binding").get()?.environment === p.env,
     "roster or environment changed.",
@@ -176,7 +191,9 @@ export function authorizeTag(
   add: boolean,
 ) {
   const name = actor(p, p.env, caller);
-  const slug = name.toLowerCase();
+  const binding = captainBinding(p.pilot, target);
+  const slug =
+    binding?.predecessors?.find((prior) => prior.captain === target.captainId)?.name ?? name;
   if (target.id === caller?.id && tag.startsWith("action:")) {
     transaction(p, () => undefined);
     return;
@@ -185,7 +202,8 @@ export function authorizeTag(
     (target.projectId === p.projects[name]?.project || target.tags?.includes("captain:return")) &&
       target.tags?.includes("owner:" + slug) &&
       target.id !== caller?.id &&
-      target.captainId === caller?.id,
+      !!target.captainId &&
+      binding?.captain === caller?.id,
     "only the local owner may tag this worker.",
   );
   requirePolicy(
@@ -196,13 +214,15 @@ export function authorizeTag(
         tag === "release:" + slug),
     "ownership and attention cannot be removed or delegated.",
   );
-  if (!isCaptainReceipt(tag)) transaction(p, () => undefined);
+  transaction(p, () => undefined);
 }
 
 // Sealing is monotone. No new dependencies can enter after this check. Repeat at
 // automatic settlement, under the worker's dispatch lock, even after a restart.
 export function releasable(p: Policy, target: Identity, runs: readonly OrchestrationV2Run[]) {
   const run = latestExecutedRun(runs);
+  const binding = captainBinding(p.pilot, target);
+  const prior = binding?.predecessors?.find((r) => r.captain === target.captainId);
   const value = run?.output?.value;
   transaction(p, (db) => {
     const t = db
@@ -218,7 +238,13 @@ export function releasable(p: Policy, target: Identity, runs: readonly Orchestra
         target.tags?.includes("owner:" + t.owner.toLowerCase()) &&
         t.state === "sealed" &&
         p.pilot.mailbox &&
-        p.projects[t.owner]?.captain === target.captainId &&
+        binding &&
+        target.captainId &&
+        t.owner === (prior?.name ?? binding.name) &&
+        (!prior ||
+          db
+            .prepare("SELECT 1 FROM event WHERE actor=? AND kind='inherited-review' AND item=?")
+            .get(binding.name, t.name)) &&
         !db
           .prepare(
             "SELECT 1 FROM request WHERE topic=? AND (state IS NULL OR state NOT IN ('received','cancelled') OR (state='received' AND evidence IS NOT ?))",
@@ -227,7 +253,7 @@ export function releasable(p: Policy, target: Identity, runs: readonly Orchestra
         !db
           .prepare("SELECT 1 FROM objective WHERE topic=? AND state IN ('offered','active')")
           .get(t.name),
-      "open dependencies or unsealed evidence.",
+      "open dependencies or unsealed evidence. A successor must review and seal inherited results again.",
     );
     requirePolicy(
       run &&
@@ -251,15 +277,18 @@ export function releasable(p: Policy, target: Identity, runs: readonly Orchestra
 export const reminder =
   "You have unattended actionable messages in your mailbox. Check them when ready.";
 export function reserve(p: Policy, who: string, epoch: string, now: number) {
+  const row = p.projects[who];
+  if (!row || row.name !== who) return;
+  const recipients = JSON.stringify(handles(row));
   return transaction(p, (db) => {
     expire(db, now);
     const items = db
-      .prepare(`SELECT id FROM captain_inbox WHERE recipient=? AND state='open'
+      .prepare(`SELECT id FROM captain_inbox WHERE recipient IN (SELECT value FROM json_each(?)) AND state='open'
       AND available<=? AND (until_at IS NULL OR until_at>?) AND posted<=?
       AND (SELECT count(*) FROM notice n,json_each(n.items) j
-        WHERE n.recipient=? AND n.status!='skipped' AND j.value=captain_inbox.id)<3
+        WHERE n.status!='skipped' AND j.value=captain_inbox.id)<3
       ORDER BY posted,id LIMIT 30`)
-      .all(who, now - 60, now, now - 60, who);
+      .all(recipients, now - 60, now, now - 60);
     if (
       !items.length ||
       db
@@ -288,8 +317,8 @@ export function reminderCurrent(
     expire(db, now);
     return !!db
       .prepare(`SELECT 1 FROM notice n,json_each(n.items) j JOIN captain_inbox m ON m.id=j.value
-      WHERE n.id=? AND n.recipient=? AND n.run=? AND n.status='reserved' AND m.recipient=n.recipient
+      WHERE n.id=? AND n.recipient=? AND n.run=? AND n.status='reserved' AND m.recipient IN (SELECT value FROM json_each(?))
       AND m.state='open' AND m.available<=? AND (m.until_at IS NULL OR m.until_at>?)`)
-      .get(notice, who, run, now - 60, now);
+      .get(notice, who, run, JSON.stringify(handles(p.projects[who]!)), now - 60, now);
   });
 }

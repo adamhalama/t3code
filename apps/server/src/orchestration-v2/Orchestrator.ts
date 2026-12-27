@@ -1,3 +1,4 @@
+import * as Equal from "effect/Equal";
 import * as Captain from "./CaptainPolicy.ts";
 import { activeBinding, hasCaptainPrefix, isCaptainReceipt } from "@t3tools/contracts/threadTags";
 import { captainMaySettle, changeCaptainTag } from "./captainTags.ts";
@@ -20331,6 +20332,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    // Check the invocation's authority before queue side effects and fence
+    // the final write against handoffs while the command is being planned.
+    const snapshot =
+      command.type === "message.dispatch" ||
+      command.type === "queued-message.promote-to-steer" ||
+      command.type === "queued-run.edit" ||
+      command.type === "queued-run.cancel" ||
+      command.type === "queued-run.reorder" ||
+      command.type === "thread.tag.set"
+        ? yield* Captain.WriteSnapshot
+        : undefined;
+    const stale = () =>
+      new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Captain roster changed. Refresh and retry.",
+      });
+    const stillCurrent = (current: import("@t3tools/contracts/threadTags").CaptainPilot) =>
+      current.mode === "active"
+        ? snapshot?.pilot?.mode === "active" &&
+          current.mailbox === snapshot.pilot.mailbox &&
+          Equal.equals(current.roster, snapshot.pilot.roster)
+        : snapshot?.pilot?.mode !== "active";
+    if (snapshot && !stillCurrent(yield* pilotSettings)) return yield* stale();
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -20513,7 +20539,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
-    const committed = yield* eventSink
+    const commit = eventSink
       .commitCommand({
         commandId: command.commandId,
         threadId: commandThreadId(command),
@@ -20550,6 +20576,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+
+    const committed = yield* snapshot
+      ? serverSettings
+          .withSettingsSnapshot((current) =>
+            Effect.gen(function* () {
+              if (!stillCurrent(current.captainPilot)) return yield* stale();
+              return yield* commit;
+            }),
+          )
+          .pipe(Effect.catchTags({ ServerSettingsError: () => Effect.fail(stale()) }))
+      : commit;
 
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({

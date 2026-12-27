@@ -4639,20 +4639,14 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      yield* assertSendableThread(target.thread, parent?.thread.id, scope.client);
+      yield* assertSendableThread(
+        target.thread,
+        parent?.thread.id,
+        scope.client,
+        scope.captainConfig,
+      );
 
       const mode = input.mode ?? (input.ifIdleRunId === undefined ? "auto" : "queue");
-      const enrolled = activeBinding(scope.captainConfig, target.thread);
-      if (
-        enrolled &&
-        scope.captainConfig?.mailbox &&
-        (scope.thread || scope.client?.linked) &&
-        (enrolled.captain === target.thread.id || enrolled.captain !== parent?.thread.id)
-      )
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Use the captain mailbox. Direct interruption refused.",
-        });
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,

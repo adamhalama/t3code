@@ -3,10 +3,22 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, it, expect } from "@effect/vitest";
-import { activeBinding, PILOT_OFF } from "@t3tools/contracts/threadTags";
+import {
+  activeBinding,
+  handOffCaptain,
+  validActiveRosterChange,
+  CaptainPilot,
+  PILOT_OFF,
+} from "@t3tools/contracts/threadTags";
+import * as Schema from "effect/Schema";
+import { makeRun } from "../../testkit/PersistenceFixtures.ts";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
 import * as Captain from "./CaptainPolicy.ts";
 import { deliverWorkerResults, mail, type MailInput } from "./CaptainMailbox.ts";
 
+const decodePilot = Schema.decodeSync(CaptainPilot);
+const isPilot = Schema.is(CaptainPilot);
 const source = { name: "source", project: "s", captain: "src" };
 const atlas = { name: "atlas", project: "a", captain: "atl" };
 const pilot = {
@@ -18,6 +30,7 @@ const pilot = {
 };
 function fixture() {
   const folder = NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "captain-"));
+  NodeFS.writeFileSync(NodePath.join(folder.path, "environment-id"), "local");
   const policy = {
     pilot,
     env: "local",
@@ -30,6 +43,135 @@ function fixture() {
   return { policy, call, ask, [Symbol.dispose]: () => folder.remove() };
 }
 describe("Captain pilot", () => {
+  it("moves open and claimed work, reminders and replies to one registered successor", () => {
+    using f = fixture();
+    const next = { name: "next", captain: "next-thread", project: "s" };
+    const before = { ...pilot, roster: [source, atlas, next] };
+    const origin = Captain.live(before, f.policy.database)!;
+    const client = { id: next.captain, projectId: "s" };
+    const job = { id: "job", projectId: "s", captainId: "src", tags: ["owner:source"] };
+    const result = { captain: "src", worker: "job", run: "done", status: "completed" };
+    f.ask();
+    f.call(source, { action: "pull" });
+    deliverWorkerResults(origin, [result], 1);
+    const after = handOffCaptain(before, source.captain, next.captain)!;
+    const p = Captain.live(decodePilot(after), f.policy.database)!;
+    const act = (input: typeof MailInput.Type) => mail(p, "local", client, input, () => 64);
+    expect(activeBinding(after, job)?.captain).toBe(next.captain);
+    expect(activeBinding(after, { ...job, captainId: undefined })).toBeUndefined();
+    expect(() =>
+      mail(p, "local", { id: "src", projectId: "s" }, { action: "pull" }, () => 61),
+    ).toThrow();
+    expect(() =>
+      Captain.authorizeTag(p, { id: "src", projectId: "s" }, job, "action:test", true),
+    ).toThrow();
+    Captain.authorizeTag(p, client, job, "action:test", true);
+    expect(act({ action: "directory" })).toMatchObject({ you: "next", inherited: ["source"] });
+    const notice = Captain.reserve(p, next.name, "idle", 62)!;
+    expect(Captain.reminderCurrent(p, next.captain, "idle", notice, 63)).toBe(true);
+    expect(act({ action: "pull" })).toHaveLength(2);
+    act({ action: "answer", request: "one", text: "73", claim: 1 });
+    act({
+      action: "ack",
+      request: "worker:3:job:done",
+      digest: "done",
+      claim: 1,
+      text: "verified",
+    });
+    expect(f.call(atlas, { action: "pull" }, 65)).toMatchObject([{ card: { reply: "73" } }]);
+    deliverWorkerResults(p, [result, { ...result, run: "later" }], 66);
+    expect(
+      mail(Captain.live(after, f.policy.database)!, "local", client, { action: "pull" }, () => 67),
+    ).toMatchObject([{ card: { run: "later" } }]);
+  });
+  it("rejects cross-project, recycled, ambiguous or invented predecessors and flattens repeated handoffs", () => {
+    using f = fixture();
+    f.ask();
+    const next = { name: "next", captain: "next-thread", project: "s" };
+    const last = { name: "last", captain: "last-thread", project: "s" };
+    const before = { ...pilot, roster: [source, atlas, next, last] };
+    const once = handOffCaptain(before, "src", next.captain)!;
+    expect(handOffCaptain(before, "src", "atl")).toBeUndefined();
+    expect(handOffCaptain(before, "src", "src")).toBeUndefined();
+    expect(handOffCaptain(once, "src", last.captain)).toBeUndefined();
+    expect(isPilot({ ...once, roster: [...once.roster, source] })).toBe(false);
+    const after = handOffCaptain(once, next.captain, last.captain)!;
+    expect(validActiveRosterChange(before, once)).toBe(true);
+    expect(validActiveRosterChange(once, after)).toBe(true);
+    expect(validActiveRosterChange(once, handOffCaptain(before, next.captain, "src")!)).toBe(false);
+    expect(validActiveRosterChange(once, handOffCaptain(before, "src", last.captain)!)).toBe(false);
+    expect(validActiveRosterChange(once, before)).toBe(false);
+    expect(activeBinding(after, { id: "w", projectId: "s", captainId: "src" })?.captain).toBe(
+      last.captain,
+    );
+    const forged = {
+      ...pilot,
+      roster: [{ ...next, predecessors: [{ name: "source", captain: "other" }] }],
+    };
+    expect(() =>
+      Captain.transaction(Captain.live(forged, f.policy.database)!, () => null),
+    ).toThrow();
+  });
+  it("keeps notice limits and lets the successor discover and revoke inherited offers", () => {
+    using f = fixture();
+    f.ask();
+    f.call(source, {
+      action: "invite",
+      topic: "source",
+      objective: "check",
+      lead: "atlas",
+      text: "check",
+    });
+    for (const i of [1, 2, 3])
+      expect(Captain.reserve(f.policy, "source", "old-" + i, i * 301)).toBeDefined();
+    const next = { name: "next", captain: "next-thread", project: "s" };
+    const before = { ...pilot, roster: [source, atlas, next] };
+    Captain.transaction(Captain.live(before, f.policy.database)!, () => null);
+    const p = Captain.live(handOffCaptain(before, "src", next.captain), f.policy.database)!;
+    expect(Captain.reserve(p, next.name, "new", 1500)).toBeUndefined();
+    const act = (input: typeof MailInput.Type) =>
+      mail(p, "local", { id: next.captain, projectId: "s" }, input, () => 1501);
+    expect(act({ action: "directory" })).toMatchObject({
+      issued: [{ id: "check", topic: "source", lead: "atlas", state: "offered" }],
+    });
+    act({ action: "revoke", topic: "source", objective: "check" });
+    expect(act({ action: "directory" })).toMatchObject({ issued: [] });
+  });
+  it("requires fresh successor review for a sealed inherited result", () => {
+    using f = fixture();
+    const next = { name: "next", captain: "next-thread", project: "s" };
+    const before = { ...pilot, roster: [source, atlas, next] };
+    const now = DateTime.makeUnsafe(0);
+    const digest = "a".repeat(64);
+    const job = {
+      id: ThreadId.make("job"),
+      projectId: "s",
+      captainId: "src",
+      tags: ["owner:source"],
+    };
+    const run = makeRun(job.id, RunId.make("done"), now, {
+      output: {
+        value: { captainOutcome: "delivered", digest },
+        submittedAt: DateTime.formatIso(now),
+      },
+    });
+    const topic = "source/measurement";
+    mail(
+      f.policy,
+      "local",
+      { id: "src", projectId: "s" },
+      { action: "publish", worker: job.id, topic, digest, text: "checked" },
+      () => 1,
+      { thread: job, runs: [run] },
+    );
+    f.call(source, { action: "seal", topic });
+    Captain.releasable(f.policy, job, [run]);
+    const p = Captain.live(handOffCaptain(before, "src", next.captain), f.policy.database)!;
+    expect(() => Captain.releasable(p, job, [run])).toThrow(/successor/);
+    mail(p, "local", { id: next.captain, projectId: "s" }, { action: "seal", topic }, () => 2);
+    Captain.releasable(p, job, [run]);
+    expect(() => Captain.releasable(p, job, [{ ...run, id: RunId.make("different") }])).toThrow();
+  });
   it("reconciles one result per worker run, across restart and without peer access", () => {
     using f = fixture();
     const result = { captain: "src", worker: "other-project", run: "run:1", status: "completed" };

@@ -14,6 +14,14 @@ Choose one machine in **Settings → Labs → Captain management**. Turn on Peer
 
 Under **See placement reasons**, select Test, Review, Decide, Merge or Unblock for a completed result. Automatic clears that follow-up. A new run supersedes it. The server holds automatic settlement while a follow-up is current or a worker has lost its captain. A replacement captain needs a fresh handle. Never reassign an old worker by editing its tags.
 
+## Replace a captain
+
+Register the successor in the same project and environment. Before retiring, the old captain calls `t3_captain_mail` with `action: "handoff"` and the successor's handle in `lead`. Alternatively, in Captain management choose **Hand off to…** on the outgoing captain and **Transfer workers and mail**. If the previous registration was removed, restore its original handle and thread in Observe, then switch to Active before transferring. The directory shows outstanding invitations under `issued`.
+
+The successor keeps its own handle. Its worker list, pull and idle reminders now include inherited work. Directory lists inherited handles. Archived mail stays archived. Repeated handoffs carry all previous handles. The old captain loses authority. Groups, titles, and settlement alone never choose a replacement.
+
+The worker's original owner tag and launch history remain intact. Publish and sign using that worker's original handle. The successor must verify and seal inherited results again before automatic settlement. Results from linked workers can still arrive through the original pairing. Remote control stays tied to the original authenticated sender. Handoff grants no permission to impersonate it.
+
 ## Launch on another machine
 
 Enable Active, Peer mailbox and Automatic captains on both servers. Use the existing T3 link to launch a top-level task with `environmentId`, `projectId`, a brief and a stable `clientRequestId`. The response names the captain when ownership is active. Set `notifyOnCompletion: false` without a captain to keep the launch independent. Older peers keep ordinary launch behavior. An explicit captain requires support at both ends.

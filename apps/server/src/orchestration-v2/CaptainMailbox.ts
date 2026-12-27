@@ -1,14 +1,21 @@
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { expire, endGrant } from "./CaptainStore.ts";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
-import type { PilotThread } from "@t3tools/contracts/threadTags";
-import { actor, requirePolicy as check, transaction, type Policy } from "./CaptainPolicy.ts";
+import { type PilotThread, representsCaptain, captainBinding } from "@t3tools/contracts/threadTags";
+import {
+  actor,
+  handles,
+  requirePolicy as check,
+  transaction,
+  type Policy,
+} from "./CaptainPolicy.ts";
 import * as Schema from "effect/Schema";
 
 const text = Schema.NonEmptyString.check(Schema.isMaxLength(4096));
 export const MailInput = Schema.Struct({
   action: Schema.Literals([
     "directory",
+    "handoff",
     "publish",
     "seal",
     "invite",
@@ -43,13 +50,37 @@ export function mail(
   worker?: { thread: PilotThread; runs: readonly OrchestrationV2Run[] },
 ) {
   check(p.pilot.mailbox, "mailbox disabled.");
-  const who = actor(p, env, thread);
+  const primary = actor(p, env, thread);
+  const row = p.projects[primary]!;
+  const names = handles(row);
+  const recipients = JSON.stringify(names);
+  // Resolve each responsibility from a server record. A caller never supplies
+  // a sender identity, even after several handoffs.
+  const identity = (name: unknown) =>
+    typeof name === "string" && names.includes(name) ? name : primary;
+  let who = primary;
   return transaction(p, (db) => {
     // Acquire the transaction before checking grants that may expire during lock contention.
     const now = clock();
     const { action, request: key = "", topic = "", objective, claim, text, digest } = input;
     expire(db, now);
-    const event = (kind: string, item: string, detail = "", sender = who) =>
+    if (action === "accept" || (action === "ask" && objective)) {
+      who = identity(
+        db.prepare("SELECT lead FROM objective WHERE id=?").get(objective ?? "")?.lead,
+      );
+    } else if (action === "answer" || action === "ack") {
+      const kind = action === "answer" ? "ask" : key.startsWith("worker:") ? "result" : "reply";
+      who = identity(
+        db.prepare("SELECT recipient FROM mail WHERE id=?").get(kind + "/" + key)?.recipient,
+      );
+    } else if (action === "publish") {
+      who = identity(
+        row.predecessors?.find((prior) => prior.captain === worker?.thread.captainId)?.name,
+      );
+    } else if (action === "seal" || action === "invite" || action === "revoke") {
+      who = identity(db.prepare("SELECT owner FROM topic WHERE name=?").get(topic)?.owner);
+    }
+    const event = (kind: string, item: string, detail = "", sender = primary) =>
       db
         .prepare("INSERT INTO event(at,actor,kind,item,detail) VALUES(?,?,?,?,?)")
         .run(now, sender, kind, item, detail);
@@ -107,7 +138,8 @@ export function mail(
       const value = run?.output?.value;
       check(
         worker &&
-          worker.thread.captainId === thread?.id &&
+          !!worker.thread.captainId &&
+          captainBinding(p.pilot, worker.thread)?.captain === thread?.id &&
           (worker.thread.projectId === thread?.projectId ||
             worker.thread.tags?.includes("captain:return")) &&
           worker.thread.tags?.includes("owner:" + who) &&
@@ -152,28 +184,38 @@ export function mail(
           .prepare("SELECT name,owner,state FROM topic")
           .all()
           .filter((t) => Object.hasOwn(p.projects, String(t.owner))),
-        captains: Object.keys(p.projects),
+        captains: p.pilot.roster.map((r) => r.name),
+        inherited: names.slice(1),
         you: who,
         follows: db
-          .prepare("SELECT topic FROM follow WHERE who=? AND (until_at IS NULL OR until_at>?)")
-          .all(who, now),
+          .prepare(
+            "SELECT topic FROM follow WHERE who IN (SELECT value FROM json_each(?)) AND (until_at IS NULL OR until_at>?)",
+          )
+          .all(recipients, now),
         depends: db
           .prepare(
-            "SELECT id,topic,state FROM request WHERE sender=? AND state IN ('pending','answered')",
+            "SELECT id,topic,state FROM request WHERE sender IN (SELECT value FROM json_each(?)) AND state IN ('pending','answered')",
           )
-          .all(who),
+          .all(recipients),
+        issued: db
+          .prepare(
+            `SELECT o.id,o.topic,o.lead,o.state,o.until_at FROM objective o JOIN topic t ON t.name=o.topic
+             WHERE t.owner IN (SELECT value FROM json_each(?)) AND o.state IN ('offered','active')
+             AND (o.until_at IS NULL OR o.until_at>?)`,
+          )
+          .all(recipients, now),
         coordinates: db
           .prepare(
-            "SELECT id,topic FROM objective WHERE lead=? AND state='active' AND (until_at IS NULL OR until_at>?)",
+            "SELECT id,topic FROM objective WHERE lead IN (SELECT value FROM json_each(?)) AND state='active' AND (until_at IS NULL OR until_at>?)",
           )
-          .all(who, now),
+          .all(recipients, now),
       };
     if (action === "pull") {
       const items = db
         .prepare(
-          "SELECT id,claims,state FROM captain_inbox WHERE recipient=? AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
+          "SELECT id,claims,state,recipient FROM captain_inbox WHERE recipient IN (SELECT value FROM json_each(?)) AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
         )
-        .all(who, now, now, now);
+        .all(recipients, now, now, now);
       return items.map((m) => {
         if (m.state === "open") {
           db.prepare("UPDATE mail SET state='claimed',claims=claims+1,deadline=? WHERE id=?").run(
@@ -188,7 +230,7 @@ export function mail(
               .prepare(
                 "SELECT id AS request,worker,run,status,run AS digest,'Read worker and check this run. Use t3_thread_tag for any human action, then ack with request, claim, digest and review text.' AS next FROM worker_result WHERE id=? AND recipient=?",
               )
-              .get(id, who)
+              .get(id, m.recipient!)
           : String(m.id).startsWith("offer/")
             ? db
                 .prepare("SELECT id AS objective,topic,goal,until_at FROM objective WHERE id=?")
@@ -257,6 +299,13 @@ export function mail(
             .get(topic),
         "only the owner can seal a result after all dependencies close.",
       );
+      if (
+        who !== primary &&
+        !db
+          .prepare("SELECT 1 FROM event WHERE actor=? AND kind='inherited-review' AND item=?")
+          .get(primary, topic)
+      )
+        event("inherited-review", topic, who);
       if (t.state !== "sealed") {
         db.prepare("UPDATE topic SET state='sealed' WHERE name=?").run(topic);
         event("sealed", topic);
@@ -283,7 +332,10 @@ export function mail(
         endGrant(db, objective, "revoked", now);
       } else {
         check(
-          input.lead && input.lead !== who && Object.hasOwn(p.projects, input.lead) && text?.trim(),
+          input.lead &&
+            !names.includes(input.lead) &&
+            Object.hasOwn(p.projects, input.lead) &&
+            text?.trim(),
           "choose a peer and goal.",
         );
         db.prepare("INSERT INTO objective VALUES(?,?,?,?,?,'offered')").run(
@@ -300,40 +352,44 @@ export function mail(
     }
     if (action === "follow" || action === "unfollow") {
       if (action === "follow") {
-        check(t.state === "open" && owner !== who, "not followable.");
+        check(t.state === "open" && !names.includes(owner), "not followable.");
         if (
           db.prepare("INSERT OR IGNORE INTO follow(who,topic) VALUES(?,?)").run(who, topic).changes
         )
           event("follows", topic, "ongoing");
-      } else if (db.prepare("DELETE FROM follow WHERE who=? AND topic=?").run(who, topic).changes)
+      } else if (
+        db
+          .prepare("DELETE FROM follow WHERE who IN (SELECT value FROM json_each(?)) AND topic=?")
+          .run(recipients, topic).changes
+      )
         event("unfollowed", topic);
       return ok;
     }
     if (action === "inspect") {
       check(
-        owner === who ||
+        names.includes(owner) ||
           db
             .prepare(
-              "SELECT 1 FROM follow WHERE topic=? AND who=? AND (until_at IS NULL OR until_at>?)",
+              "SELECT 1 FROM follow WHERE topic=? AND who IN (SELECT value FROM json_each(?)) AND (until_at IS NULL OR until_at>?)",
             )
-            .get(topic, who, now) ||
+            .get(topic, recipients, now) ||
           db
             .prepare(
-              "SELECT 1 FROM objective WHERE topic=? AND lead=? AND state='active' AND (until_at IS NULL OR until_at>?)",
+              "SELECT 1 FROM objective WHERE topic=? AND lead IN (SELECT value FROM json_each(?)) AND state='active' AND (until_at IS NULL OR until_at>?)",
             )
-            .get(topic, who, now) ||
+            .get(topic, recipients, now) ||
           db
             .prepare(
-              "SELECT 1 FROM request WHERE topic=? AND sender=? AND objective IS NULL AND state IN ('pending','answered')",
+              "SELECT 1 FROM request WHERE topic=? AND sender IN (SELECT value FROM json_each(?)) AND objective IS NULL AND state IN ('pending','answered')",
             )
-            .get(topic, who),
+            .get(topic, recipients),
         "no active interest.",
       );
       return t;
     }
     check(/^[a-zA-Z0-9_-]{1,100}$/.test(key), "invalid request id.");
     if (action === "ask") {
-      check(who !== owner && text && text.trim(), "peer question required.");
+      check(!names.includes(owner) && text && text.trim(), "peer question required.");
       if (objective !== undefined)
         check(active(objective, who, topic), "outside coordination scope.");
       if (r) {
@@ -421,7 +477,7 @@ export function deliverWorkerResults(
       "INSERT OR IGNORE INTO worker_result(id,recipient,worker,run,status) VALUES(?,?,?,?,?)",
     );
     for (const result of results) {
-      const row = p.pilot.roster.find((c) => c.captain === result.captain);
+      const row = p.pilot.roster.find((c) => representsCaptain(c, result.captain));
       if (!row || (!result.remote && row.captain === result.worker)) continue;
       let worker = result.worker;
       if (result.remote) {
@@ -432,7 +488,7 @@ export function deliverWorkerResults(
             .prepare(
               "UPDATE OR IGNORE linked_launch SET worker=? WHERE environment=? AND ticket=? AND captain=? AND (worker IS NULL OR worker=?)",
             )
-            .run(worker, environment, ticket, row.captain, worker).changes
+            .run(worker, environment, ticket, result.captain, worker).changes
         )
           continue;
         worker = "linked:" + environment.length + ":" + environment + ":" + worker;

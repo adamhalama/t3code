@@ -1,3 +1,4 @@
+import { validActiveRosterChange } from "@t3tools/contracts/threadTags";
 import * as Captain from "./orchestration-v2/CaptainPolicy.ts";
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -1827,12 +1828,7 @@ const make = Effect.gen(function* () {
           const pilot = vettedProviders.settings.captainPilot;
           if (
             current.captainPilot.mode === "active" &&
-            current.captainPilot.roster.some(
-              (c) =>
-                !pilot.roster.some(
-                  (r) => r.captain === c.captain && r.name === c.name && r.project === c.project,
-                ),
-            )
+            !validActiveRosterChange(current.captainPilot, pilot)
           )
             return yield* new ServerSettingsError({
               settingsPath,

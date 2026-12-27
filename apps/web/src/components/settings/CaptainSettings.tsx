@@ -3,6 +3,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, Var } from "gt-react";
 import {
   captainBinding,
+  handOffCaptain,
+  representsCaptain,
   captainRoster,
   PILOT_OFF,
   type CaptainPilot,
@@ -47,6 +49,7 @@ function CaptainControls({ environment }: { environment: string }) {
   const p = useScopedSettings((s) => s.captainPilot) ?? PILOT_OFF;
   const update = useUpdateScopedSettings();
   const set = (change: Partial<CaptainPilot>) => update({ captainPilot: { ...p, ...change } });
+  const [handoff, chooseHandoff] = useState<{ from: string; to: string }>();
   const [name, setName] = useState("");
   const [id, select] = useState("");
   const projects = useProjects().filter((t) => t.environmentId === environment);
@@ -63,7 +66,7 @@ function CaptainControls({ environment }: { environment: string }) {
       !t.settledAt &&
       !t.source.captainId &&
       !t.source.linkedCaptain &&
-      !p.roster.some((c) => c.captain === t.id),
+      !p.roster.some((c) => representsCaptain(c, t.id)),
   );
   const picked = options.find((t) => t.id === id);
   const valid =
@@ -182,22 +185,82 @@ function CaptainControls({ environment }: { environment: string }) {
         description={gt`Use a unique lowercase name. Names stay tied to one thread even after removal. Edit the roster while off or observing.`}
       >
         <div className="mt-2 flex flex-col gap-2 text-sm">
-          {p.roster.map((c) => (
-            <div key={c.captain} className="flex items-center gap-3">
-              <strong>{c.name}</strong>
-              {c.automatic && <span>{gt`Automatic`}</span>}
-              <span className="truncate">
-                {threads.find((t) => t.id === c.captain)?.title ?? gt`Unavailable`}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="ms-auto"
-                disabled={active}
-                onClick={() => set({ roster: p.roster.filter((r) => r !== c) })}
-              >{gt`Remove`}</Button>
-            </div>
-          ))}
+          {p.roster.map((c) => {
+            const choices = active
+              ? p.roster.filter(
+                  (r) =>
+                    r.project === c.project &&
+                    r !== c &&
+                    threads.some(
+                      (t) =>
+                        t.id === r.captain &&
+                        t.projectId === r.project &&
+                        !t.settledAt &&
+                        !t.source.linkOrigin &&
+                        !t.source.captainId &&
+                        !t.source.linkedCaptain &&
+                        !t.source.lineage.workflowStep &&
+                        t.source.status !== "failed",
+                    ),
+                )
+              : [];
+            const selected =
+              handoff?.from === c.captain
+                ? choices.find((r) => r.captain === handoff.to)
+                : undefined;
+            return (
+              <div key={c.captain} className="flex flex-wrap items-center gap-3">
+                <strong>{c.name}</strong>
+                {c.predecessors?.length ? (
+                  <span className="text-muted-foreground">
+                    <T>
+                      Inherits <Var>{c.predecessors.map((old) => old.name).join(", ")}</Var>
+                    </T>
+                  </span>
+                ) : null}
+                {c.automatic && <span>{gt`Automatic`}</span>}
+                <span className="truncate">
+                  {threads.find((t) => t.id === c.captain)?.title ?? gt`Unavailable`}
+                </span>
+                {choices.length > 0 && (
+                  <div className="flex items-center gap-1">
+                    <select
+                      aria-label={gt`Successor for ${c.name}`}
+                      className="rounded border bg-background px-1 text-xs"
+                      value={selected?.captain ?? ""}
+                      onChange={(event) =>
+                        chooseHandoff({ from: c.captain, to: event.target.value })
+                      }
+                    >
+                      <option value="">{gt`Hand off to…`}</option>
+                      {choices.map((r) => (
+                        <option key={r.captain} value={r.captain}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                    {selected && (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const next = handOffCaptain(p, c.captain, selected.captain);
+                          if (next) set({ roster: next.roster });
+                          chooseHandoff(undefined);
+                        }}
+                      >{gt`Transfer workers and mail`}</Button>
+                    )}
+                  </div>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="ms-auto"
+                  disabled={active}
+                  onClick={() => set({ roster: p.roster.filter((r) => r !== c) })}
+                >{gt`Remove`}</Button>
+              </div>
+            );
+          })}
           {!active && (
             <div className="flex flex-wrap gap-2">
               <input

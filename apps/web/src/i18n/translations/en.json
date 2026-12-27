@@ -1,4 +1,10 @@
 {
+  "95a9be30ce99ad34": "Move my running threads to Working",
+  "a8ed904ca46aca3f": "Your threads",
+  "82d5afc9f39752f8": "Keep conversations you start visible until you settle them. Turn this on to move them to Working only during a run.",
+  "4b072d369d800b0f": "Reset personal thread placement to default",
+  "62f25a42c7da4894": "personal threads sidebar hide fold busy",
+  "0070d4c69481eceb": "Fold unassigned agent work. Threads you started stay visible. This does not assign ownership or settle anything.",
   "7cd5703aefdb94f3": "Move running planners to Working",
   "54f976a115de8c43": "Unpinned planners return as soon as they finish or need you. Requires the Working section on this device.",
   "df5d9bf8be3ab545": "Reset running planner placement to default",

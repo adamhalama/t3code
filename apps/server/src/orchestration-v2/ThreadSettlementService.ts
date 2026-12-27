@@ -59,7 +59,7 @@ import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import { deliverWorkerResults } from "./CaptainMailbox.ts";
 import * as Captain from "./CaptainPolicy.ts";
 import { representsCaptain } from "@t3tools/contracts/threadTags";
-import { captainMaySettle } from "./captainTags.ts";
+import { captainMaySettle, requiresManualSettlement } from "./captainTags.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
@@ -563,6 +563,7 @@ export const make = Effect.gen(function* () {
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const candidates = threads.filter((thread) => {
+      if (requiresManualSettlement(settings.captainPilot, thread)) return false;
       const binding = activeBinding(settings.captainPilot, thread);
       if (
         settings.captainPilot.mode === "active" &&

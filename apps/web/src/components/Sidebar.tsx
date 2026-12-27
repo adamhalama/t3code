@@ -1,4 +1,7 @@
-import { useMoveRunningPlannersToWorking } from "../hooks/useMoveRunningPlannersToWorking";
+import {
+  useMoveRunningPersonalToWorking,
+  useMoveRunningPlannersToWorking,
+} from "../hooks/useMoveRunningPlannersToWorking";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -460,6 +463,7 @@ interface SidebarThreadPartitionInput {
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly workingShelfEnabled: boolean;
   readonly moveRunningPlannersToWorking: boolean;
+  readonly moveRunningPersonalToWorking: boolean;
   /** Boring mode: folders list active threads by the user's latest message. */
   readonly sortActiveBySend: boolean;
   // Snooze wakes and the Working shelf's exit grace depend on the clock, so the
@@ -597,6 +601,7 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  const [moveRunningPersonalToWorking] = useMoveRunningPersonalToWorking();
   const [moveRunningPlannersToWorking] = useMoveRunningPlannersToWorking();
   const [managedShelfExpanded, setManagedShelfExpanded] = useLocalStorage(
     MANAGED_SHELF_EXPANDED_KEY,
@@ -628,6 +633,7 @@ function useSidebarThreads(input: {
     optimisticDrop,
     workingShelfEnabled,
     moveRunningPlannersToWorking,
+    moveRunningPersonalToWorking,
     sortActiveBySend: folderGroups !== null,
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
@@ -651,7 +657,7 @@ function useSidebarThreads(input: {
           preferredIds: optimisticDrop.order,
           getId: threadShellKey,
         });
-  const plannerThreads = captainPartition.plannerThreads;
+  const { personalThreads, plannerThreads } = captainPartition;
   const managedThreads = captainPartition.managedThreads;
   const baseVisibleManagedThreads = managedShelfExpanded
     ? managedThreads
@@ -763,6 +769,7 @@ function useSidebarThreads(input: {
     ...(projectFolders === null
       ? [...attentionThreads, ...inspectThreads]
       : projectFolders.flatMap((folder) => folder.threads)),
+    ...personalThreads,
     ...plannerThreads,
     ...visibleWorkingThreads,
     ...visibleManagedThreads,
@@ -774,6 +781,7 @@ function useSidebarThreads(input: {
     [pinnedThreads, "pinned"],
     [attentionThreads, "active"],
     [inspectThreads, "inspect"],
+    [personalThreads, "personal"],
     [plannerThreads, "planners"],
     [workingThreads, "working"],
     [managedThreads, "managed"],
@@ -787,6 +795,7 @@ function useSidebarThreads(input: {
     workingShelfEnabled,
     attentionThreads,
     inspectThreads,
+    personalThreads,
     plannerThreads,
     managedThreads,
     visibleManagedThreads,
@@ -854,6 +863,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     optimisticDrop,
     workingShelfEnabled,
     moveRunningPlannersToWorking,
+    moveRunningPersonalToWorking,
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
@@ -866,6 +876,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     delegatedUnderParent,
     workingShelfEnabled,
     moveRunningPlannersToWorking,
+    moveRunningPersonalToWorking,
     sortActiveBySend,
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
@@ -904,7 +915,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
                 ? ("pinned" as const)
                 : optimisticDrop.section === "settled"
                   ? ("settled" as const)
-                  : workingShelfEnabled && belongsInWorking(grouped, moveRunningPlannersToWorking)
+                  : workingShelfEnabled && belongsInWorking(grouped, input)
                     ? ("working" as const)
                     : ("active" as const);
             return {
@@ -969,6 +980,7 @@ function isOptimisticDropReleased(input: {
         : (() => {
             if (!thread.captainView) return "active";
             const placement = captainPlacement(thread).section;
+            if (placement === "personal") return "personal";
             return placement === "inspect"
               ? "inspect"
               : placement === "managed"
@@ -1589,6 +1601,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     activeThreads,
     attentionThreads,
     inspectThreads,
+    personalThreads,
     plannerThreads,
     managedThreads,
     visibleManagedThreads,
@@ -1656,6 +1669,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ["pinned", pinnedThreads],
         ["active", projectFolders === null ? attentionThreads : []],
         ["inspect", projectFolders === null ? inspectThreads : []],
+        ["personal", personalThreads],
+        ["planners", plannerThreads],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["managed", managedShelfExpanded ? visibleManagedThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
@@ -1671,6 +1686,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadGroupPinTargets(
       {
         section:
+          outline.section === "personal" ||
           outline.section === "planners" ||
           outline.section === "managed" ||
           outline.section === "inspect"
@@ -2225,6 +2241,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectFolders !== null ||
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working" ||
+    dragState?.activeSection === "personal" ||
     dragState?.activeSection === "planners" ||
     dragState?.activeSection === "managed";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
@@ -2538,6 +2555,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       viewport &&
       projectFolders === null &&
       activeSection !== "working" &&
+      activeSection !== "personal" &&
       activeSection !== "planners" &&
       activeSection !== "managed" &&
       !draggedGroup
@@ -2714,6 +2732,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (projectFolders === null && inspectThreads.length > 0) {
       items.push({ kind: "marker", marker: "inspect-header" });
       items.push(...rowsOf(inspectThreads, "inspect"));
+    }
+    if (personalThreads.length > 0) {
+      items.push({ kind: "marker", marker: "personal-header" });
+      items.push(...rowsOf(personalThreads, "personal"));
     }
     if (plannerThreads.length > 0) {
       items.push({ kind: "marker", marker: "planners-header" });
@@ -4242,6 +4264,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         section === "active" ||
                         section === "inspect" ||
                         section === "pinned" ||
+                        section === "personal" ||
                         section === "planners" ||
                         section === "working";
                       const outline = outlines.get(threadKey);
@@ -4642,6 +4665,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           break;
+                        case "personal-header":
+                          items.push(
+                            <SidebarSubSectionHeader
+                              key="personal-header"
+                              marker="personal-header"
+                              label={gt({ context: "sidebar section" })`Your threads`}
+                              count={personalThreads.length}
+                              separated={
+                                attentionThreads.length +
+                                  inspectThreads.length +
+                                  pinnedThreads.length >
+                                0
+                              }
+                            />,
+                          );
+                          break;
                         case "planners-header":
                           items.push(
                             <SidebarSubSectionHeader
@@ -4650,7 +4689,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={gt({ context: "sidebar section" })`Planners`}
                               count={plannerThreads.length}
                               separated={
-                                attentionThreads.length +
+                                personalThreads.length +
+                                  attentionThreads.length +
                                   inspectThreads.length +
                                   pinnedThreads.length >
                                 0

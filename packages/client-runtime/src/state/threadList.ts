@@ -1,4 +1,4 @@
-import { captainPlacement } from "./captainPlacement.ts";
+import { captainPlacement, isPersonalThread } from "./captainPlacement.ts";
 
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -201,7 +201,8 @@ export type PartitionableThread = Pick<
 > & {
   readonly isCaptain?: boolean | undefined;
   readonly captainView?: string | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "tags">;
+  readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest" | "tags"> &
+    Partial<Pick<EnvironmentThreadShell["source"], "createdBy">>;
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
@@ -214,6 +215,7 @@ export interface PartitionThreadListInput<T extends PartitionableThread> {
   readonly queuedThreadKeys?: ReadonlySet<string> | undefined;
   readonly workingShelfEnabled?: boolean | undefined;
   readonly moveRunningPlannersToWorking?: boolean | undefined;
+  readonly moveRunningPersonalToWorking?: boolean | undefined;
   /** Boring mode: sort active threads by user's latest message instead of order key. */
   readonly sortActiveBySend?: boolean | undefined;
   readonly isWorking?: ((thread: T) => boolean) | undefined;
@@ -242,12 +244,20 @@ export interface ThreadListPartition<T> {
 /** fork: An idle planner stays visible even when a delegated worker is still running. */
 export function belongsInWorking<T extends PartitionableThread>(
   thread: T,
-  moveRunningPlannersToWorking = false,
+  options: Pick<
+    PartitionThreadListInput<T>,
+    "moveRunningPlannersToWorking" | "moveRunningPersonalToWorking"
+  >,
   checkWorking: (thread: T) => boolean = isThreadWorking,
 ): boolean {
   if (!thread.captainView) return !thread.group && checkWorking(thread);
-  if (thread.isCaptain && (!moveRunningPlannersToWorking || !threadRuntimeIsActive(thread.runtime)))
-    return false;
+  const personal = isPersonalThread(thread);
+  if (thread.isCaptain || personal) {
+    const fold = personal
+      ? options.moveRunningPersonalToWorking
+      : options.moveRunningPlannersToWorking;
+    if (!fold || !threadRuntimeIsActive(thread.runtime)) return false;
+  }
   return checkWorking(thread) && captainPlacement(thread).section !== "attention";
 }
 
@@ -296,7 +306,7 @@ export function partitionThreadList<T extends PartitionableThread>(
         !isSettled &&
         !isPinned &&
         workingShelfEnabled &&
-        belongsInWorking(thread, input.moveRunningPlannersToWorking, checkWorking),
+        belongsInWorking(thread, input, checkWorking),
     });
     pushToSection(section, thread, pinned, active, working, snoozed, settled);
   }

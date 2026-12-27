@@ -2763,6 +2763,64 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ]);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
+  it.effect("keeps personal threads active when a stale automatic settlement arrives", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projectId = ProjectId.make("personal-project");
+      const threadId = ThreadId.make("personal-thread");
+      yield* seedProject({
+        projectId,
+        title: "Personal",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("personal-create"),
+        threadId,
+        projectId,
+        createdBy: "user",
+        creationSource: "mobile",
+        title: "Question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const snapshotAt = (yield* orchestrator.getThreadProjection(threadId)).thread.updatedAt;
+      const settle = (id: string) =>
+        orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(id),
+          threadId,
+          snapshotAt,
+        });
+      const pilot = {
+        mode: "active" as const,
+        automatic: true,
+        mailbox: true,
+        reminders: false,
+        sidebar: true,
+        settlement: true,
+        focus: true,
+        roster: [],
+      };
+      yield* settings.updateSettings({ captainPilot: pilot });
+      const refusal = yield* settle("personal-auto").pipe(Effect.flip);
+      assert.match(String("cause" in refusal ? refusal.cause : refusal), /personal thread/i);
+      assert.equal((yield* store.getSettlementCandidates(threadId))[0]?.createdBy, "user");
+      yield* settings.updateSettings({ captainPilot: { ...pilot, mode: "off" } });
+      yield* settle("personal-off");
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
   it.effect("gates captain settlement on current receipts and reopens for human action", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

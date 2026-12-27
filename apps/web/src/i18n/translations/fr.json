@@ -1,4 +1,10 @@
 {
+  "95a9be30ce99ad34": "Déplacer mes fils actifs dans En cours",
+  "a8ed904ca46aca3f": "Vos fils",
+  "82d5afc9f39752f8": "Vos fils restent visibles jusqu’à ce que vous les clôturiez. Activez cette option pour les déplacer dans En cours uniquement pendant leur exécution.",
+  "4b072d369d800b0f": "Rétablir la position par défaut de mes fils",
+  "62f25a42c7da4894": "fils personnels barre latérale masquer réduire occupé",
+  "0070d4c69481eceb": "Réduire le travail des agents sans responsable. Vos fils restent visibles. Aucun fil ne sera attribué ni clôturé.",
   "7cd5703aefdb94f3": "Déplacer les planificateurs actifs dans En cours",
   "54f976a115de8c43": "Les planificateurs non épinglés reviennent dès qu’ils ont terminé ou ont besoin de vous. La section En cours doit être activée sur cet appareil.",
   "df5d9bf8be3ab545": "Rétablir la position par défaut des planificateurs actifs",

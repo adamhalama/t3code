@@ -5,3 +5,7 @@ import { useLocalStorage } from "./useLocalStorage";
 export function useMoveRunningPlannersToWorking() {
   return useLocalStorage("t3code:sidebar:move-running-planners", false, Schema.Boolean);
 }
+
+export function useMoveRunningPersonalToWorking() {
+  return useLocalStorage("t3code:sidebar:move-running-personal", false, Schema.Boolean);
+}

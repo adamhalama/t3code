@@ -277,6 +277,17 @@ export function WorkingSectionSettings() {
           }}
         />
         <SettingsSwitchRow
+          icon="person.crop.circle"
+          label={gt`Move my running threads to Working`}
+          value={
+            AsyncResult.isSuccess(preferences) &&
+            preferences.value.moveRunningPersonalToWorking === true
+          }
+          onValueChange={(value) => {
+            void savePreferences({ moveRunningPersonalToWorking: value });
+          }}
+        />
+        <SettingsSwitchRow
           icon="person.2"
           label={gt`Move running planners to Working`}
           value={

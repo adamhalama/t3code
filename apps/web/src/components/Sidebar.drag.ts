@@ -35,6 +35,7 @@ const endsSection = (item: SidebarListItem) =>
   item.kind === "marker" &&
   (item.marker === "pinned-divider" ||
     item.marker === "inspect-header" ||
+    item.marker === "personal-header" ||
     item.marker === "planners-header" ||
     isShelfHeader(item));
 
@@ -217,6 +218,7 @@ export function createSidebarSortingStrategy(input: {
       pinned: [],
       active: [],
       inspect: [],
+      personal: [],
       planners: [],
       managed: [],
       working: [],
@@ -241,6 +243,7 @@ export function createSidebarSortingStrategy(input: {
           item.section === "pinned" ||
           item.section === "active" ||
           item.section === "inspect" ||
+          item.section === "personal" ||
           item.section === "planners" ||
           item.section === "working"
         )
@@ -320,6 +323,10 @@ export function createSidebarSortingStrategy(input: {
       marker("inspect-header");
       projected.push(...groups.inspect);
     }
+    if (items.some((item) => item.kind === "marker" && item.marker === "personal-header")) {
+      marker("personal-header");
+      projected.push(...groups.personal);
+    }
     if (items.some((item) => item.kind === "marker" && item.marker === "planners-header")) {
       marker("planners-header");
       projected.push(...groups.planners);
@@ -351,6 +358,7 @@ export function createSidebarSortingStrategy(input: {
         (item.section === "pinned" ||
           item.section === "active" ||
           item.section === "inspect" ||
+          item.section === "personal" ||
           item.section === "planners" ||
           item.section === "working")
           ? cardHeight

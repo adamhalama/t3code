@@ -1311,6 +1311,7 @@ export function buildThreadListItems(input: {
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly moveRunningPlannersToWorking?: boolean;
+  readonly moveRunningPersonalToWorking?: boolean;
   readonly managedExpanded?: boolean;
   readonly workingShelfExpanded?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
@@ -1355,6 +1356,7 @@ export function buildThreadListItems(input: {
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
     moveRunningPlannersToWorking: input.moveRunningPlannersToWorking,
+    moveRunningPersonalToWorking: input.moveRunningPersonalToWorking,
     sortActiveBySend: projectFolders !== null,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,

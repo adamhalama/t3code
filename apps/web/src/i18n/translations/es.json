@@ -1,4 +1,10 @@
 {
+  "95a9be30ce99ad34": "Mover mis hilos activos a En curso",
+  "a8ed904ca46aca3f": "Tus hilos",
+  "82d5afc9f39752f8": "Los hilos que inicias siguen visibles hasta que los cierres. Activa esta opción para moverlos a En curso solo mientras se ejecutan.",
+  "4b072d369d800b0f": "Restablecer la ubicación de mis hilos",
+  "62f25a42c7da4894": "hilos personales barra lateral ocultar contraer ocupado",
+  "0070d4c69481eceb": "Contrae el trabajo de agentes sin asignar. Tus hilos siguen visibles. Esto no asigna ni cierra ningún hilo.",
   "7cd5703aefdb94f3": "Mover los planificadores activos a En curso",
   "54f976a115de8c43": "Los planificadores sin fijar vuelven cuando terminan o te necesitan. Requiere la sección En curso en este dispositivo.",
   "df5d9bf8be3ab545": "Restablecer la ubicación de los planificadores activos",

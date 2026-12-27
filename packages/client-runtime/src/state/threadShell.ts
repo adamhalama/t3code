@@ -625,11 +625,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         host?.mode === "active" && host.sidebar && host.focus && host.focusLinked
           ? { ...host, roster: [], followUps: [] }
           : own;
-      if (
-        pilot?.mode === "active" &&
-        pilot.sidebar &&
-        (pilot.roster.length || pilot.focus || threads.some((t) => t.linkedCaptain))
-      ) {
+      if (pilot?.mode === "active" && pilot.sidebar) {
         const eligible = new Set(
           threads
             .filter(
@@ -646,7 +642,12 @@ export function createEnvironmentThreadShellAtoms(input: {
           threads
             .filter((t) => {
               const row = activeBinding(pilot, t);
-              return t.linkedCaptain || pilot.focus || (row && eligible.has(row.captain));
+              return (
+                t.createdBy === "user" ||
+                t.linkedCaptain ||
+                pilot.focus ||
+                (row && eligible.has(row.captain))
+              );
             })
             .map((t) => t.id),
         );
@@ -670,7 +671,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           const name =
             row && eligible.has(row.captain)
               ? row.name
-              : (!thread.linkedCaptain && !pilot.focus) ||
+              : (thread.createdBy !== "user" && !thread.linkedCaptain && !pilot.focus) ||
                   thread.archivedAt ||
                   thread.deletedAt ||
                   thread.settledAt

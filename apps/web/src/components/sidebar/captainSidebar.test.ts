@@ -46,16 +46,30 @@ describe("partitionActiveThreadsByCaptain", () => {
       explicitReview: true,
     };
     const review = { ...thread("review", { tags: ["action:review"] }), isCaptain: true };
-    const quiet = { ...thread("quiet"), captainView: "Unassigned" };
+    const personal = { ...thread("personal"), captainView: "Unassigned" };
+    const quiet = {
+      ...thread("quiet"),
+      captainView: "Unassigned",
+      source: { ...personal.source, createdBy: "agent" as const },
+    };
     const orphan = { ...quiet, captainView: "Missing captain" };
     const ask = { ...quiet, hasPendingUserInput: true };
-    const result = partitionActiveThreadsByCaptain([planner, worker, review, quiet, orphan, ask]);
+    const result = partitionActiveThreadsByCaptain([
+      planner,
+      worker,
+      review,
+      quiet,
+      orphan,
+      ask,
+      personal,
+    ]);
     expect(
       partitionActiveThreadsByCaptain([
         { ...planner, followUp: "Test" },
         { ...quiet, followUp: "Decide" },
       ]).attentionThreads,
     ).toHaveLength(2);
+    expect(result.personalThreads).toEqual([personal]);
     expect(result.plannerThreads).toEqual([planner]);
     expect(result.managedThreads).toEqual([worker, quiet]);
     expect(result.attentionThreads).toEqual([review, ask]);

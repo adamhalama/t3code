@@ -1,5 +1,6 @@
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import {
+  type CaptainPilot,
   captainRoster,
   hasCaptainPrefix,
   isCaptainReceipt,
@@ -82,5 +83,20 @@ export function captainMaySettle(t: Candidate) {
     t.pendingRuntimeRequest === null &&
     !t.pendingGuestMessageCount &&
     !t.pendingBackgroundTasks?.length
+  );
+}
+
+// fork: A personal conversation stays open until the user settles it. Check again
+// at dispatch because the attention sidebar may have been enabled since the sweep.
+export function requiresManualSettlement(
+  pilot: CaptainPilot,
+  thread: Pick<OrchestrationV2ThreadShell, "createdBy" | "lineage">,
+) {
+  return (
+    pilot.mode === "active" &&
+    pilot.sidebar &&
+    thread.createdBy === "user" &&
+    !thread.lineage.sideChat &&
+    thread.lineage.relationshipToParent !== "subagent"
   );
 }

@@ -117,6 +117,40 @@ describe("planner visibility", () => {
     expect(classify({ ...running, pinnedAt: NOW }, true).pinnedThreads).toHaveLength(1);
   });
 
+  it("only folds a personal conversation during its own run and by separate opt-in", () => {
+    const personal = {
+      ...running,
+      captainView: "Unassigned",
+      explicitReview: true,
+      isCaptain: false,
+      source: { ...running.source, createdBy: "user" as const },
+    };
+    const worker = {
+      ...personal,
+      id: ThreadId.make("unassigned-agent"),
+      source: { ...personal.source, createdBy: "agent" as const },
+      runtime: null,
+      latestRun: null,
+    };
+    const view = { ...input, moveRunningPlannersToWorking: true, threads: [personal, worker] };
+    expect(buildThreadListItems(view).items.map((item) => item.thread.id)).toEqual([personal.id]);
+    const folded = { ...view, moveRunningPersonalToWorking: true };
+    expect(buildThreadListItems(folded).workingCount).toBe(1);
+    expect(buildThreadListItems(folded).items).toHaveLength(0);
+    for (const override of [
+      { runtime: idle.runtime },
+      { hasPendingUserInput: true },
+      { runtime: null, remoteWorking: true },
+    ]) {
+      const row = { ...personal, ...override };
+      expect(
+        buildThreadListItems({ ...folded, threads: [row] }).items.map((item) => item.thread.id),
+      ).toEqual([row.id]);
+    }
+    expect(getThreadListOrderedSection({ ...view, section: "active" }).map((t) => t.id)).toEqual([
+      personal.id,
+    ]);
+  });
   it("keeps planners in the active mobile list and move order, separate from managed workers", () => {
     const worker = {
       ...finished,

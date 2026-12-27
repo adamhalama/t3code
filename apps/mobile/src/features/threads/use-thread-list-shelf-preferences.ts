@@ -83,6 +83,8 @@ export function useThreadListShelfPreferences() {
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
+    moveRunningPersonalToWorking:
+      loaded && preferencesResult.value.moveRunningPersonalToWorking === true,
     moveRunningPlannersToWorking:
       loaded && preferencesResult.value.moveRunningPlannersToWorking === true,
     workingShelfExpanded,

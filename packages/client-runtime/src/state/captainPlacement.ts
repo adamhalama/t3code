@@ -27,13 +27,22 @@ type Input = {
 > & {
     readonly source?:
       | Partial<
-          Pick<EnvironmentThreadShell["source"], "tags" | "pendingRuntimeRequest" | "captainId">
+          Pick<
+            EnvironmentThreadShell["source"],
+            "tags" | "pendingRuntimeRequest" | "captainId" | "createdBy"
+          >
         >
       | undefined;
   };
 
+// fork: only the recorded creator distinguishes a personal conversation from an
+// unassigned worker. A title, lack of tags or recent user reply does not establish it.
+export function isPersonalThread(thread: Input) {
+  return thread.captainView === QUIET_VIEW && thread.source?.createdBy === "user";
+}
+
 export function captainPlacement(thread: Input): {
-  section: "attention" | "inspect" | "managed";
+  section: "attention" | "inspect" | "personal" | "managed";
   reason: string;
 } {
   const attention = (reason: string) => ({ section: "attention" as const, reason });
@@ -83,6 +92,7 @@ export function captainPlacement(thread: Input): {
     )
       return { section: "inspect", reason: "Check PR" };
   }
+  if (isPersonalThread(thread)) return { section: "personal", reason: "Started by you" };
   if (thread.settledOverride === "active") return { section: "inspect", reason: "Kept active" };
   if (thread.captainView === QUIET_VIEW)
     return { section: "managed", reason: "Quiet · unassigned" };

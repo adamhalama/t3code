@@ -10,6 +10,7 @@ export type CaptainPlacementSection = CaptainPlacementResult["section"];
 export interface CaptainActivePartition<T extends EnvironmentThreadShell> {
   readonly attentionThreads: readonly T[];
   readonly inspectThreads: readonly T[];
+  readonly personalThreads: readonly T[];
   readonly plannerThreads: readonly T[];
   readonly managedThreads: readonly T[];
   readonly reasonByThreadKey: ReadonlyMap<string, string>;
@@ -18,7 +19,7 @@ export interface CaptainActivePartition<T extends EnvironmentThreadShell> {
 
 /**
  * Splits active threads into Needs you (`attention`), Inspect (`inspect`), and
- * quiet planners and workers using the shared `captainPlacement` classifier while
+ * personal conversations, planners and workers using the shared `captainPlacement` classifier while
  * preserving native grouping and order within each section.
  */
 export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell>(
@@ -26,6 +27,7 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
 ): CaptainActivePartition<T> {
   const attention: T[] = [];
   const inspect: T[] = [];
+  const personal: T[] = [];
   const planners: T[] = [];
   const managed: T[] = [];
   const reasonByThreadKey = new Map<string, string>();
@@ -47,6 +49,9 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
       case "inspect":
         inspect.push(thread);
         break;
+      case "personal":
+        personal.push(thread);
+        break;
       case "managed":
         if (thread.isCaptain) planners.push(thread);
         else managed.push(thread);
@@ -57,7 +62,8 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
   return {
     attentionThreads: adjacentGroupMembers(attention, true),
     inspectThreads: adjacentGroupMembers(inspect, true),
-    plannerThreads: planners,
+    personalThreads: adjacentGroupMembers(personal, true),
+    plannerThreads: adjacentGroupMembers(planners, true),
     managedThreads: adjacentGroupMembers(managed, true),
     reasonByThreadKey,
     sectionByThreadKey,

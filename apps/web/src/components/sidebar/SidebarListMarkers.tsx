@@ -111,7 +111,7 @@ export function SidebarDragBoundary(props: {
 }
 
 export function SidebarSubSectionHeader(props: {
-  marker: "attention-header" | "inspect-header" | "planners-header";
+  marker: "attention-header" | "inspect-header" | "personal-header" | "planners-header";
   label: string;
   count: number;
   separated?: boolean;

@@ -1813,6 +1813,7 @@ describe("captain attention sidebar", () => {
       "t3code:sidebar:collapsed-groups",
       "t3code:sidebar:planners-expanded",
       "t3code:sidebar:move-running-planners",
+      "t3code:sidebar:move-running-personal",
       "t3code:sidebar:managed-expanded",
       "t3code:sidebar:working-expanded",
       "t3code:sidebar:snoozed-expanded",
@@ -1889,7 +1890,12 @@ describe("captain attention sidebar", () => {
       }),
       isCaptain: true,
     };
+    const mine = {
+      ...taggedThread("my-chat", "My own conversation", [], { group: sharedGroup }),
+      captainView: "Unassigned",
+    };
     const fixtures = [
+      mine,
       needsApproval,
       needsReview,
       inspectUnassigned,
@@ -1935,6 +1941,13 @@ describe("captain attention sidebar", () => {
     ).toBeNull();
     await expect.element(screen.getByText("Quiet planner")).toBeVisible();
     await expect.element(screen.getByText("Running planner")).toBeVisible();
+    const mineToggle = screen.getByRole("switch", { name: "Move my running threads to Working" });
+    await expect.element(screen.getByTestId("sidebar-personal-header")).toBeVisible();
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
+    await expect.element(mineToggle).toHaveAttribute("aria-checked", "false");
+    await mineToggle.click();
+    await expect.element(mineToggle).toHaveAttribute("aria-checked", "true");
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
     const toggle = screen.getByRole("switch", { name: "Move running planners to Working" });
     await expect.element(toggle).toHaveAttribute("aria-checked", "false");
     await toggle.click();
@@ -1943,12 +1956,6 @@ describe("captain attention sidebar", () => {
     await expect.element(screen.getByText("Quiet planner")).toBeVisible();
     const workingHeader = screen.getByTestId("sidebar-working-header");
     await expect.element(workingHeader).toBeVisible();
-    expect(
-      screen
-        .getByTestId("sidebar-planners-header")
-        .element()
-        .compareDocumentPosition(workingHeader.element()) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
     await toggle.click();
     await expect.element(screen.getByText("Running planner")).toBeVisible();
     await toggle.click();
@@ -2027,6 +2034,13 @@ describe("captain attention sidebar", () => {
     )!;
     await userEvent.click(pinnedHeading);
     await expect.element(pinnedHeading).toHaveAttribute("aria-expanded", "false");
+    for (const section of ["personal", "planners"]) {
+      const heading = screen.container.querySelector(
+        `button[data-sidebar-row="group:${section}:captain-group"]`,
+      );
+      expect(heading?.getAttribute("aria-expanded")).toBe("true");
+    }
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
     expect(activeGroupHeading.getAttribute("aria-expanded")).toBe("true");
     await expect.element(screen.getByText("Action tagged thread")).toBeVisible();
   });

@@ -530,7 +530,10 @@ export function SidebarThreadGroup(props: {
           )}
           <MenuSeparator />
           {threadGroupPinnable(
-            section === "planners" || section === "managed" || section === "inspect"
+            section === "personal" ||
+              section === "planners" ||
+              section === "managed" ||
+              section === "inspect"
               ? "active"
               : section,
           ) ? (

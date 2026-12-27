@@ -279,6 +279,7 @@ export type ProjectionThreadPullRequests = Pick<
 
 export type ProjectionSettlementCandidate = Pick<
   OrchestrationV2ThreadShell,
+  | "createdBy"
   | "tags"
   | "captainId"
   | "linkedCaptain"
@@ -2106,6 +2107,7 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 
 const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   ...PullRequestThread.fields,
+  createdBy: fields.createdBy,
   tags: fields.tags,
   captainId: fields.captainId,
   linkedCaptain: fields.linkedCaptain,

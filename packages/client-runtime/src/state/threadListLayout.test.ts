@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
 import { threadGroupEditTargets } from "./threadGroups.ts";
 import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
@@ -81,6 +82,106 @@ it("swaps Snooze into full swipe without promoting the second button when snooze
   });
   const wake = { primary: "unsnooze", secondary: null } as const;
   expect(resolveThreadSwipeButtons(wake, swipes, active!, true, true)).toEqual(wake);
+});
+
+describe("planner visibility", () => {
+  const running = { ...pinned!, isCaptain: true, captainView: "build" };
+  const finished = { ...working!, isCaptain: true, captainView: "review" };
+  const idle = {
+    ...finished,
+    runtime: { ...running.runtime!, status: "idle" as const, activeRunId: null },
+  };
+  const input = {
+    environmentId: null,
+    now: NOW,
+    searchQuery: "",
+    workingShelfEnabled: true,
+    workingShelfExpanded: false,
+    managedExpanded: false,
+  };
+
+  it("only folds live runs on opt-in, even when idle monitoring counts as work", () => {
+    const classify = (thread: EnvironmentThreadShell, enabled?: boolean) =>
+      partitionThreadList({ ...input, threads: [thread], moveRunningPlannersToWorking: enabled });
+    expect(classify(running).activeThreads).toEqual([running]);
+    expect(classify(running, true).workingThreads).toEqual([running]);
+    expect(classify(idle, true).activeThreads).toEqual([idle]);
+    expect(classify(finished, true).activeThreads).toEqual([finished]);
+    const delegated = { ...finished, remoteWorking: true };
+    expect(classify(delegated, true).activeThreads).toEqual([delegated]);
+    expect(classify({ ...running, hasPendingApprovals: true }, true).workingThreads).toEqual([]);
+    expect(
+      classify({ ...running, source: { ...running.source, tags: ["action:test"] } }, true)
+        .workingThreads,
+    ).toEqual([]);
+    expect(classify({ ...running, pinnedAt: NOW }, true).pinnedThreads).toHaveLength(1);
+  });
+
+  it("only folds a personal conversation during its own run and by separate opt-in", () => {
+    const personal = {
+      ...running,
+      captainView: "Unassigned",
+      explicitReview: true,
+      isCaptain: false,
+      source: { ...running.source, createdBy: "user" as const },
+    };
+    const worker = {
+      ...personal,
+      id: ThreadId.make("unassigned-agent"),
+      source: { ...personal.source, createdBy: "agent" as const },
+      runtime: null,
+      latestRun: null,
+    };
+    const view = { ...input, moveRunningPlannersToWorking: true, threads: [personal, worker] };
+    expect(buildThreadListItems(view).items.map((item) => item.thread.id)).toEqual([personal.id]);
+    const folded = { ...view, moveRunningPersonalToWorking: true };
+    expect(buildThreadListItems(folded).workingCount).toBe(1);
+    expect(buildThreadListItems(folded).items).toHaveLength(0);
+    for (const override of [
+      { runtime: idle.runtime },
+      { hasPendingUserInput: true },
+      { runtime: null, remoteWorking: true },
+    ]) {
+      const row = { ...personal, ...override };
+      expect(
+        buildThreadListItems({ ...folded, threads: [row] }).items.map((item) => item.thread.id),
+      ).toEqual([row.id]);
+    }
+    expect(getThreadListOrderedSection({ ...view, section: "active" }).map((t) => t.id)).toEqual([
+      personal.id,
+    ]);
+  });
+  it("keeps planners in the active mobile list and move order, separate from managed workers", () => {
+    const worker = {
+      ...finished,
+      id: ThreadId.make("worker"),
+      isCaptain: false,
+      source: { ...finished.source, tags: ["owner:review"] },
+    };
+    const threads = [running, finished, worker];
+    const layout = buildThreadListItems({ ...input, threads });
+    expect(layout.managedCount).toBe(1);
+    expect(layout.items.map((item) => item.thread.id).sort()).toEqual(
+      [running.id, finished.id].sort(),
+    );
+    expect(
+      getThreadListOrderedSection({ threads, now: NOW, section: "active" })
+        .map((t) => t.id)
+        .sort(),
+    ).toEqual([running.id, finished.id].sort());
+    const folded = buildThreadListItems({ ...input, threads, moveRunningPlannersToWorking: true });
+    expect(folded.workingCount).toBe(1);
+    expect(folded.items.map((item) => item.thread.id)).toEqual([finished.id]);
+    const noWorking = buildThreadListItems({
+      ...input,
+      threads,
+      moveRunningPlannersToWorking: true,
+      workingShelfEnabled: false,
+    });
+    expect(noWorking.items.map((item) => item.thread.id).sort()).toEqual(
+      [running.id, finished.id].sort(),
+    );
+  });
 });
 
 describe("buildThreadListItems", () => {

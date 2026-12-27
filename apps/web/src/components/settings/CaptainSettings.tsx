@@ -1,3 +1,9 @@
+import { belongsInWorking } from "@t3tools/client-runtime/state/thread-list";
+import {
+  useMoveRunningPersonalToWorking,
+  useMoveRunningPlannersToWorking,
+} from "../../hooks/useMoveRunningPlannersToWorking";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, Var } from "gt-react";
@@ -73,6 +79,11 @@ function CaptainControls({ environment }: { environment: string }) {
     /^[a-z0-9][a-z0-9_-]{0,47}$/.test(name) &&
     !p.roster.some((c) => c.name === name) &&
     p.roster.length < 100;
+  const [moveRunningPersonalToWorking] = useMoveRunningPersonalToWorking();
+  const [moveRunningPlannersToWorking] = useMoveRunningPlannersToWorking();
+  const workingShelfEnabled = useClientSettings(
+    (s) => s.sidebarWorkingShelfEnabled && !s.boringSidebarEnabled,
+  );
   const preview = threads.flatMap((t) => {
     const binding = captainBinding(p, t.source);
     const linked = t.source.linkedCaptain;
@@ -86,11 +97,11 @@ function CaptainControls({ environment }: { environment: string }) {
           !c.settledAt &&
           c.source.status !== "failed",
       );
-    if (!linked && !healthy && !p.focus) return [];
+    if (!linked && !healthy && !p.focus && t.source.createdBy !== "user") return [];
     const followUp = p.followUps?.find(
       (item) => item.thread === t.id && item.run === t.source.latestRunId,
     )?.action;
-    const placement = captainPlacement({
+    const candidate = {
       ...t,
       followUp,
       isCaptain: t.id === binding?.captain,
@@ -102,7 +113,8 @@ function CaptainControls({ environment }: { environment: string }) {
           : binding || t.source.captainId || t.source.tags?.some((tag) => tag.startsWith("owner:"))
             ? MISSING_VIEW
             : QUIET_VIEW),
-    });
+    };
+    const placement = captainPlacement(candidate);
     return [
       {
         ...placement,
@@ -113,6 +125,12 @@ function CaptainControls({ environment }: { environment: string }) {
         title: t.title,
         pinned: !!t.pinnedAt,
         snoozed: !!t.snoozedUntil,
+        working:
+          workingShelfEnabled &&
+          belongsInWorking(candidate, {
+            moveRunningPersonalToWorking,
+            moveRunningPlannersToWorking,
+          }),
         running: !!t.source.activeRunId,
         finished: !!t.source.captainId && captainRoster(t.source.tags ?? []).finished,
       },
@@ -133,7 +151,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "focus",
       gt`Fold quiet unassigned threads`,
-      gt`Include older chats in the expandable quiet shelf. Pin any thread to keep it visible. No ownership or settlement changes.`,
+      gt`Fold unassigned agent work. Threads you started stay visible. This does not assign ownership or settle anything.`,
     ],
     [
       "focusLinked",
@@ -153,7 +171,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "sidebar",
       gt`Attention sidebar`,
-      gt`Separate quiet planners from the work they manage. Turn this off to see all threads in their usual sections.`,
+      gt`Keep planners visible above the work they manage. To fold running planners, go to General → Sidebar.`,
     ],
     [
       "settlement",
@@ -314,8 +332,11 @@ function CaptainControls({ environment }: { environment: string }) {
               <Var>{preview.filter((t) => t.section === "managed" && t.planner).length}</Var>{" "}
               planners ·{" "}
               <Var>{preview.filter((t) => t.section === "managed" && !t.planner).length}</Var> quiet
-              · <Var>{preview.filter((t) => t.section !== "managed").length}</Var> to inspect ·{" "}
-              <Var>{preview.filter((t) => t.finished).length}</Var> signed off
+              ·{" "}
+              <Var>
+                {preview.filter((t) => t.section === "attention" || t.section === "inspect").length}
+              </Var>{" "}
+              to inspect · <Var>{preview.filter((t) => t.finished).length}</Var> signed off
             </T>
           </div>
           <details className="mt-2 text-sm">
@@ -331,13 +352,15 @@ function CaptainControls({ environment }: { environment: string }) {
                         ? gt`Snoozed`
                         : row.section === "attention"
                           ? gt`Needs you`
-                          : row.running
+                          : row.working
                             ? gt`Working`
                             : row.section === "inspect"
                               ? gt`Inspect`
-                              : row.planner
-                                ? gt`Planners`
-                                : gt`Quiet`}{" "}
+                              : row.section === "personal"
+                                ? gt({ context: "sidebar section" })`Your threads`
+                                : row.planner
+                                  ? gt`Planners`
+                                  : gt`Quiet`}{" "}
                     · {row.reason}
                   </span>
                   {row.run && !row.running && (

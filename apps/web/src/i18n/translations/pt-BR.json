@@ -1,4 +1,17 @@
 {
+  "95a9be30ce99ad34": "Mover meus tópicos em execução para Trabalhando",
+  "a8ed904ca46aca3f": "Seus tópicos",
+  "82d5afc9f39752f8": "Os tópicos que você inicia ficam visíveis até você encerrá-los. Ative para movê-los para Trabalhando apenas durante a execução.",
+  "4b072d369d800b0f": "Redefinir a posição dos meus tópicos",
+  "62f25a42c7da4894": "tópicos pessoais barra lateral ocultar recolher ocupado",
+  "0070d4c69481eceb": "Recolha o trabalho de agentes sem responsável. Seus tópicos continuam visíveis. Isso não atribui nem encerra tópicos.",
+  "7cd5703aefdb94f3": "Mover planejadores em execução para Trabalhando",
+  "54f976a115de8c43": "Os planejadores não fixados voltam assim que terminam ou precisam de você. A seção Trabalhando deve estar ativa neste dispositivo.",
+  "df5d9bf8be3ab545": "Restaurar a posição padrão dos planejadores em execução",
+  "1052ba0243458191": "Mantenha os planejadores acima das tarefas que gerenciam. Para recolhê-los durante a execução, acesse Geral → Barra lateral.",
+  "45ae4fcb842c9794": "Planejadores",
+  "0e964cf530d73169": "capitão atenção barra lateral ocultar recolher ocupados planejadores",
+  "4b466bd03e0f6327": "Planejadores",
   "aba00bc39c08e837": ["Já adicionado em ", ["environments"]],
   "6b938dd7b55e7e27": ["Não disponível em ", ["environments"]],
   "a412efdadf33bfca": "Este modelo aceita áudio. Você pode ativar o áudio original nas configurações de voz.",
@@ -25,26 +38,14 @@
   "f250716fa0e5d10e": "Continuar com o cache expirado",
   "04ca83f0ece0c533": ["Grava ", ["tokens"], " no cache novamente"],
   "56ba5c6f9ff00611": "Compactar primeiro",
-  "c1999ce5df3e6603": [
-    "≈ ",
-    ["tokens"],
-    " para compactar uma vez e depois ≈ ",
-    ["context"],
-    " de contexto"
-  ],
+  "c1999ce5df3e6603": ["≈ ", ["tokens"], " para compactar uma vez e depois ≈ ", ["context"], " de contexto"],
   "76f507857702715c": ["depois, ", ["saving"], " a menos por mensagem"],
   "f2eb3f208fea4be1": "Iniciar nova conversa",
   "4d5b155d21ddb789": ["Começa com ≈ ", ["tokens"]],
   "c5135fe4e7abbd0c": "Adicione os preços deste modelo na página de uso para ver os custos.",
   "884dd94d28186901": "Compactar conversa",
   "d7a07253ec557a92": "O cache de prompt expirou",
-  "0f1be53d6729c8dd": [
-    "O cache de prompt desta conversa expirou há ",
-    ["elapsed"],
-    ". Se enviar agora, todos os ",
-    ["tokens"],
-    " tokens de contexto serão gravados novamente no cache."
-  ],
+  "0f1be53d6729c8dd": ["O cache de prompt desta conversa expirou há ", ["elapsed"], ". Se enviar agora, todos os ", ["tokens"], " tokens de contexto serão gravados novamente no cache."],
   "702686f194689cec": "Não perguntar novamente",
   "6613dec18998c6c2": "Enviar mesmo assim",
   "4f46e7ff1e98cfd0": "Conversas recentes",
@@ -53,18 +54,7 @@
   "daf955b652f572d3": "Mostrar lista de conversas recentes",
   "00c99fdc8edfa7bf": "Ocultar lista de conversas recentes",
   "ac29b0467dc525e8": "Recentes",
-  "bbf5c820814d0c9f": [
-    "Solte ",
-    {
-      "t": "Kbd",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    },
-    " para abrir"
-  ],
+  "bbf5c820814d0c9f": ["Solte ", { "t": "Kbd", "i": 1, "c": { "i": 2, "v": "v" } }, " para abrir"],
   "a400c4040bb2a105": "Aprovação",
   "84f46bbfb6d142e3": "Entrada",
   "44b7c08477214aeb": "Solicitação",

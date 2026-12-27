@@ -1,7 +1,7 @@
 import * as Equal from "effect/Equal";
 import * as Captain from "./CaptainPolicy.ts";
 import { activeBinding, hasCaptainPrefix, isCaptainReceipt } from "@t3tools/contracts/threadTags";
-import { captainMaySettle, changeCaptainTag } from "./captainTags.ts";
+import { captainMaySettle, changeCaptainTag, requiresManualSettlement } from "./captainTags.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -19599,6 +19599,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         const pilot = yield* pilotSettings;
+        if (requiresManualSettlement(pilot, thread))
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "A personal thread requires manual settlement.",
+          });
         const binding = activeBinding(pilot, thread);
         if (
           thread.linkedCaptain ||

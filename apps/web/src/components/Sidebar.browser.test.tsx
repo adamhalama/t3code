@@ -53,6 +53,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
+import { RunningPlannersSetting } from "./settings/RunningPlannersSetting";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
@@ -1811,6 +1812,8 @@ describe("captain attention sidebar", () => {
     for (const key of [
       "t3code:sidebar:collapsed-groups",
       "t3code:sidebar:planners-expanded",
+      "t3code:sidebar:move-running-planners",
+      "t3code:sidebar:move-running-personal",
       "t3code:sidebar:managed-expanded",
       "t3code:sidebar:working-expanded",
       "t3code:sidebar:snoozed-expanded",
@@ -1825,6 +1828,14 @@ describe("captain attention sidebar", () => {
       window.localStorage.removeItem(key);
     }
 
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    window.localStorage.setItem("t3code:sidebar:planners-expanded", "false");
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     const proj = project("t3code");
     const sharedGroup = { id: "captain-group", name: "Captain Group" };
     const taggedThread = (
@@ -1866,7 +1877,25 @@ describe("captain attention sidebar", () => {
     const managedTwo = taggedThread("managed-2", "Quiet worker thread", ["owner:coder"]);
 
     vi.mocked(useProjects).mockReturnValue([proj]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([
+    const runningPlanner = {
+      ...taggedThread("running-captain", "Running planner", [], {
+        runtime: {
+          status: "running",
+          activeRunId: RunId.make("planner-run"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "codex",
+          lastError: null,
+          updatedAt: "2026-06-20T00:05:00.000Z",
+        },
+      }),
+      isCaptain: true,
+    };
+    const mine = {
+      ...taggedThread("my-chat", "My own conversation", [], { group: sharedGroup }),
+      captainView: "Unassigned",
+    };
+    const fixtures = [
+      mine,
       needsApproval,
       needsReview,
       inspectUnassigned,
@@ -1878,7 +1907,8 @@ describe("captain attention sidebar", () => {
       managedOne,
       managedTwo,
       pinned,
-    ]);
+    ];
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, runningPlanner]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
@@ -1890,23 +1920,79 @@ describe("captain attention sidebar", () => {
       routeThreadRef: null,
     });
 
-    await using screen = await render(
+    const ui = () => (
       <SidebarProvider>
         <div className="flex w-64 min-w-0 flex-col overflow-hidden">
           <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
         </div>
-      </SidebarProvider>,
+        <div className="min-w-0 flex-1 p-3">
+          <RunningPlannersSetting />
+        </div>
+      </SidebarProvider>
     );
+    await using screen = await render(ui());
 
     // Needs you and Inspect headings are visible with counts; Agent-managed is collapsed by default.
     await expect.element(screen.getByText("Needs you")).toBeVisible();
     await expect.element(screen.getByText("Inspect")).toBeVisible();
-    const planners = screen.getByTestId("sidebar-planners-shelf-toggle");
-    await expect.element(planners).toHaveAttribute("aria-expanded", "false");
-    expect(planners.element().textContent).toContain("Planners");
-    await planners.click();
+    await expect.element(screen.getByTestId("sidebar-planners-header")).toBeVisible();
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-planners-shelf-toggle"]'),
+    ).toBeNull();
     await expect.element(screen.getByText("Quiet planner")).toBeVisible();
-    await planners.click();
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    const mineToggle = screen.getByRole("switch", { name: "Move my running threads to Working" });
+    await expect.element(screen.getByTestId("sidebar-personal-header")).toBeVisible();
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
+    await expect.element(mineToggle).toHaveAttribute("aria-checked", "false");
+    await mineToggle.click();
+    await expect.element(mineToggle).toHaveAttribute("aria-checked", "true");
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
+    const toggle = screen.getByRole("switch", { name: "Move running planners to Working" });
+    await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+    await expect.element(screen.getByText("Running planner")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Quiet planner")).toBeVisible();
+    const workingHeader = screen.getByTestId("sidebar-working-header");
+    await expect.element(workingHeader).toBeVisible();
+    await toggle.click();
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    await toggle.click();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...fixtures,
+      {
+        ...runningPlanner,
+        hasPendingUserInput: true,
+      },
+    ]);
+    await screen.rerender(ui());
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    expect(
+      screen.container
+        .querySelector(
+          '[data-thread-item$="running-captain"] [data-testid="sidebar-captain-reason"]',
+        )
+        ?.textContent?.trim(),
+    ).toBe("Unblock");
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...fixtures,
+      {
+        ...runningPlanner,
+        runtime: null,
+        latestRun: {
+          runId: RunId.make("planner-run"),
+          status: "completed",
+          requestedAt: "2026-06-20T00:00:00.000Z",
+          startedAt: "2026-06-20T00:00:00.000Z",
+          completedAt: "2026-06-20T00:06:00.000Z",
+          assistantMessageId: null,
+        },
+      },
+    ]);
+    await screen.rerender(ui());
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    expect(screen.getByTestId("sidebar-planners-header").element().textContent).toContain("2");
     const managedToggle = screen.getByTestId("sidebar-managed-shelf-toggle");
     await expect.element(managedToggle).toHaveAttribute("aria-expanded", "false");
     expect(managedToggle.element().textContent).toContain("Agent-managed");
@@ -1948,6 +2034,13 @@ describe("captain attention sidebar", () => {
     )!;
     await userEvent.click(pinnedHeading);
     await expect.element(pinnedHeading).toHaveAttribute("aria-expanded", "false");
+    for (const section of ["personal", "planners"]) {
+      const heading = screen.container.querySelector(
+        `button[data-sidebar-row="group:${section}:captain-group"]`,
+      );
+      expect(heading?.getAttribute("aria-expanded")).toBe("true");
+    }
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
     expect(activeGroupHeading.getAttribute("aria-expanded")).toBe("true");
     await expect.element(screen.getByText("Action tagged thread")).toBeVisible();
   });

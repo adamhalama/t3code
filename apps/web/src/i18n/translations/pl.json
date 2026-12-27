@@ -1,4 +1,17 @@
 {
+  "95a9be30ce99ad34": "Przenieś moje aktywne wątki do sekcji roboczej",
+  "a8ed904ca46aca3f": "Twoje wątki",
+  "82d5afc9f39752f8": "Twoje wątki pozostają widoczne do chwili, gdy je zamkniesz. Włącz, aby przenosić je do sekcji roboczej tylko podczas pracy.",
+  "4b072d369d800b0f": "Przywróć domyślne położenie moich wątków",
+  "62f25a42c7da4894": "własne wątki pasek boczny ukryj zwiń zajęty",
+  "0070d4c69481eceb": "Zwiń nieprzypisane zadania agentów. Twoje wątki pozostaną widoczne. Ta opcja nie przypisuje ani nie zamyka wątków.",
+  "7cd5703aefdb94f3": "Przenieś pracujące planery do sekcji roboczej",
+  "54f976a115de8c43": "Nieprzypięte planery wracają, gdy skończą pracę lub potrzebują Twojej pomocy. Wymaga włączonej sekcji roboczej na tym urządzeniu.",
+  "df5d9bf8be3ab545": "Przywróć domyślne położenie pracujących planerów",
+  "1052ba0243458191": "Pokazuj planery nad ich zadaniami. Aby zwijać je podczas pracy, przejdź do Ogólne → Pasek boczny.",
+  "45ae4fcb842c9794": "Planery",
+  "0e964cf530d73169": "kapitan uwaga pasek boczny ukryj zwiń zajęte planery",
+  "4b466bd03e0f6327": "Planery",
   "aba00bc39c08e837": ["Już dodano w: ", ["environments"]],
   "6b938dd7b55e7e27": ["Niedostępne w: ", ["environments"]],
   "a412efdadf33bfca": "Ten model obsługuje dźwięk. W ustawieniach głosu możesz włączyć oryginalne audio.",
@@ -19,36 +32,20 @@
   "0189d9c13c7dae3e": "Pamięć podręczna promptu aktywna",
   "79f37a40818b613c": ["Wygasła o ", ["expiresAt"], ", ", ["elapsed"], " temu."],
   "c99dcc1fcf1dcfda": ["Wygaśnie o ", ["expiresAt"], ". ", ["left"], "."],
-  "b0c8d6a97deed783": [
-    " Przy ostatniej odpowiedzi odczytano z pamięci podręcznej ",
-    ["share"],
-    " danych wejściowych."
-  ],
+  "b0c8d6a97deed783": [" Przy ostatniej odpowiedzi odczytano z pamięci podręcznej ", ["share"], " danych wejściowych."],
   "6e2a7d4841ce3586": "Pytaj przed wysłaniem po wygaśnięciu pamięci",
   "353f06a88a38cba6": "Kompaktuj teraz",
   "f250716fa0e5d10e": "Kontynuuj po wygaśnięciu pamięci",
   "04ca83f0ece0c533": ["Ponownie zapisuje ", ["tokens"], " w pamięci podręcznej"],
   "56ba5c6f9ff00611": "Najpierw kompaktuj",
-  "c1999ce5df3e6603": [
-    "≈ ",
-    ["tokens"],
-    " jednorazowo na kompakcję, potem ≈ ",
-    ["context"],
-    " kontekstu"
-  ],
+  "c1999ce5df3e6603": ["≈ ", ["tokens"], " jednorazowo na kompakcję, potem ≈ ", ["context"], " kontekstu"],
   "76f507857702715c": ["potem o ", ["saving"], " mniej za wiadomość"],
   "f2eb3f208fea4be1": "Rozpocznij nowy wątek",
   "4d5b155d21ddb789": ["Zaczyna od ≈ ", ["tokens"]],
   "c5135fe4e7abbd0c": "Dodaj ceny tego modelu na stronie użycia, aby zobaczyć koszty.",
   "884dd94d28186901": "Kompaktuj wątek",
   "d7a07253ec557a92": "Pamięć podręczna promptu wygasła",
-  "0f1be53d6729c8dd": [
-    "Pamięć podręczna promptu tego wątku wygasła ",
-    ["elapsed"],
-    " temu. Wysłanie teraz spowoduje ponowny zapis wszystkich tokenów kontekstu (",
-    ["tokens"],
-    ") w pamięci podręcznej."
-  ],
+  "0f1be53d6729c8dd": ["Pamięć podręczna promptu tego wątku wygasła ", ["elapsed"], " temu. Wysłanie teraz spowoduje ponowny zapis wszystkich tokenów kontekstu (", ["tokens"], ") w pamięci podręcznej."],
   "702686f194689cec": "Nie pytaj ponownie",
   "6613dec18998c6c2": "Wyślij mimo to",
   "4f46e7ff1e98cfd0": "Ostatnie wątki",
@@ -57,18 +54,7 @@
   "daf955b652f572d3": "Pokaż listę ostatnich wątków",
   "00c99fdc8edfa7bf": "Ukryj listę ostatnich wątków",
   "ac29b0467dc525e8": "Ostatnie",
-  "bbf5c820814d0c9f": [
-    "Zwolnij ",
-    {
-      "t": "Kbd",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    },
-    ", aby otworzyć"
-  ],
+  "bbf5c820814d0c9f": ["Zwolnij ", { "t": "Kbd", "i": 1, "c": { "i": 2, "v": "v" } }, ", aby otworzyć"],
   "a400c4040bb2a105": "Zatwierdzenie",
   "84f46bbfb6d142e3": "Dane wejściowe",
   "44b7c08477214aeb": "Prośba",

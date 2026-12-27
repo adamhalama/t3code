@@ -27,14 +27,17 @@ type Layout = Parameters<SortingStrategy>[0];
 const isShelfHeader = (item: SidebarListItem | undefined) =>
   item?.kind === "marker" &&
   (item.marker === "working-header" ||
-    item.marker === "planners-header" ||
     item.marker === "managed-header" ||
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
 
 const endsSection = (item: SidebarListItem) =>
   item.kind === "marker" &&
-  (item.marker === "pinned-divider" || item.marker === "inspect-header" || isShelfHeader(item));
+  (item.marker === "pinned-divider" ||
+    item.marker === "inspect-header" ||
+    item.marker === "personal-header" ||
+    item.marker === "planners-header" ||
+    isShelfHeader(item));
 
 /**
  * The row a dragged group is over. A heading and its member rows move as one block, which can be
@@ -215,6 +218,7 @@ export function createSidebarSortingStrategy(input: {
       pinned: [],
       active: [],
       inspect: [],
+      personal: [],
       planners: [],
       managed: [],
       working: [],
@@ -239,6 +243,8 @@ export function createSidebarSortingStrategy(input: {
           item.section === "pinned" ||
           item.section === "active" ||
           item.section === "inspect" ||
+          item.section === "personal" ||
+          item.section === "planners" ||
           item.section === "working"
         )
           cardHeight ??= rects[index]?.height;
@@ -317,13 +323,17 @@ export function createSidebarSortingStrategy(input: {
       marker("inspect-header");
       projected.push(...groups.inspect);
     }
-    if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
-      marker("working-header");
-      projected.push(...groups.working);
+    if (items.some((item) => item.kind === "marker" && item.marker === "personal-header")) {
+      marker("personal-header");
+      projected.push(...groups.personal);
     }
     if (items.some((item) => item.kind === "marker" && item.marker === "planners-header")) {
       marker("planners-header");
       projected.push(...groups.planners);
+    }
+    if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
+      marker("working-header");
+      projected.push(...groups.working);
     }
     if (items.some((item) => item.kind === "marker" && item.marker === "managed-header")) {
       marker("managed-header");
@@ -348,6 +358,8 @@ export function createSidebarSortingStrategy(input: {
         (item.section === "pinned" ||
           item.section === "active" ||
           item.section === "inspect" ||
+          item.section === "personal" ||
+          item.section === "planners" ||
           item.section === "working")
           ? cardHeight
           : slimHeight;

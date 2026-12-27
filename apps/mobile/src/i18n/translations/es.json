@@ -1,4 +1,6 @@
 {
+  "95a9be30ce99ad34": "Mover mis hilos activos a En curso",
+  "7cd5703aefdb94f3": "Mover los planificadores activos a En curso",
   "50b334d6f70f8d11": "Audio original",
   "e5b62c3f63ffccc9": "Adjunta la grabación sin transcribirla cuando el modelo admita audio.",
   "a412efdadf33bfca": "Este modelo admite audio. Puedes activar el audio original en los ajustes de voz.",

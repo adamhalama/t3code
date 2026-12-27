@@ -1,4 +1,17 @@
 {
+  "95a9be30ce99ad34": "Move my running threads to Working",
+  "a8ed904ca46aca3f": "Your threads",
+  "82d5afc9f39752f8": "Keep conversations you start visible until you settle them. Turn this on to move them to Working only during a run.",
+  "4b072d369d800b0f": "Reset personal thread placement to default",
+  "62f25a42c7da4894": "personal threads sidebar hide fold busy",
+  "0070d4c69481eceb": "Fold unassigned agent work. Threads you started stay visible. This does not assign ownership or settle anything.",
+  "7cd5703aefdb94f3": "Move running planners to Working",
+  "54f976a115de8c43": "Unpinned planners return as soon as they finish or need you. Requires the Working section on this device.",
+  "df5d9bf8be3ab545": "Reset running planner placement to default",
+  "1052ba0243458191": "Keep planners visible above the work they manage. To fold running planners, go to General → Sidebar.",
+  "45ae4fcb842c9794": "Planners",
+  "0e964cf530d73169": "captain attention sidebar hide fold busy planners",
+  "4b466bd03e0f6327": "Planners",
   "aba00bc39c08e837": ["Already added on ", ["environments"]],
   "6b938dd7b55e7e27": ["Not available on ", ["environments"]],
   "a412efdadf33bfca": "This model accepts audio. You can turn on raw audio in Voice settings.",
@@ -32,13 +45,7 @@
   "c5135fe4e7abbd0c": "Add this model's prices on the Usage page to see costs.",
   "884dd94d28186901": "Compact thread",
   "d7a07253ec557a92": "Prompt cache expired",
-  "0f1be53d6729c8dd": [
-    "This thread's prompt cache went cold ",
-    ["elapsed"],
-    " ago. Sending now writes all ",
-    ["tokens"],
-    " tokens of context to the cache again."
-  ],
+  "0f1be53d6729c8dd": ["This thread's prompt cache went cold ", ["elapsed"], " ago. Sending now writes all ", ["tokens"], " tokens of context to the cache again."],
   "702686f194689cec": "Don't ask again",
   "6613dec18998c6c2": "Send anyway",
   "4f46e7ff1e98cfd0": "Recent threads",
@@ -47,20 +54,7 @@
   "daf955b652f572d3": "Show recent threads list",
   "00c99fdc8edfa7bf": "Hide recent threads list",
   "ac29b0467dc525e8": "Recent",
-  "bbf5c820814d0c9f": [
-    "release",
-    " ",
-    {
-      "t": "Kbd",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    },
-    " ",
-    "open"
-  ],
+  "bbf5c820814d0c9f": ["release", " ", { "t": "Kbd", "i": 1, "c": { "i": 2, "v": "v" } }, " ", "open"],
   "a400c4040bb2a105": "Approval",
   "84f46bbfb6d142e3": "Input",
   "44b7c08477214aeb": "Request",

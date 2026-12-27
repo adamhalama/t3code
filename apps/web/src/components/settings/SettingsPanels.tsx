@@ -135,6 +135,11 @@ import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/loc
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
+import {
+  useMoveRunningPersonalToWorking,
+  useMoveRunningPlannersToWorking,
+} from "../../hooks/useMoveRunningPlannersToWorking";
+import { RunningPlannersSetting } from "./RunningPlannersSetting";
 import { RecentThreadsTimeoutSettingsRow } from "../../fork/recentThreads/RecentThreadsTimeoutSettingsRow"; // fork
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
@@ -471,6 +476,8 @@ function AboutVersionSection() {
 export function useSettingsRestore(onRestored?: () => void) {
   const messages = useMessages();
   const gt = useGT();
+  const [foldPersonal, setFoldPersonal] = useMoveRunningPersonalToWorking();
+  const [foldPlanners, setFoldPlanners] = useMoveRunningPlannersToWorking();
   const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
   const {
@@ -544,6 +551,8 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
       ? [gt`Project order`]
       : []),
+    ...(foldPersonal ? [gt`Move my running threads to Working`] : []),
+    ...(foldPlanners ? [gt`Move running planners to Working`] : []),
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
@@ -813,6 +822,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       pullRequestLinksOpenInApp: DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp,
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
+    if (foldPersonal) setFoldPersonal(false);
+    if (foldPlanners) setFoldPlanners(false);
     setHiddenNavigationEntries([]);
     setResizeImageAttachments(DEFAULT_RESIZE_IMAGE_ATTACHMENTS);
     onRestored?.();
@@ -1058,6 +1069,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        <RunningPlannersSetting />
         <RecentThreadsTimeoutSettingsRow /> {/* fork: Ctrl+Tab recent thread switcher */}
       </SettingsSection>
 

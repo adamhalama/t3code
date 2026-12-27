@@ -79,8 +79,12 @@ function CaptainControls({ environment }: { environment: string }) {
           c.source.status !== "failed",
       );
     if (!healthy && !p.focus) return [];
+    const followUp = p.followUps?.find(
+      (item) => item.thread === t.id && item.run === t.source.latestRunId,
+    )?.action;
     const placement = captainPlacement({
       ...t,
+      followUp,
       isCaptain: t.id === binding?.captain,
       explicitReview: !!p.explicitReview,
       captainView:
@@ -93,6 +97,8 @@ function CaptainControls({ environment }: { environment: string }) {
     return [
       {
         ...placement,
+        followUp,
+        run: t.source.latestRunId,
         planner: t.id === binding?.captain,
         id: t.id,
         title: t.title,
@@ -232,7 +238,7 @@ function CaptainControls({ environment }: { environment: string }) {
       {p.mode !== "off" && (
         <SettingsRow
           title={gt`Roster preview`}
-          description={gt`Results marked for release still need live safety checks. Open mail and delivery receipts are available in the server report.`}
+          description={gt`Set a follow-up to keep a result in Needs you until its next turn. Automatic restores the usual rules. Questions, approvals and failures stay visible.`}
         >
           <div className="mt-1 text-sm">
             <T>
@@ -265,6 +271,32 @@ function CaptainControls({ environment }: { environment: string }) {
                                 : gt`Quiet`}{" "}
                     · {row.reason}
                   </span>
+                  {row.run && !row.running && (
+                    <select
+                      className="rounded border bg-background px-1 text-xs"
+                      aria-label={gt`Follow-up for ${row.title}`}
+                      value={row.followUp ?? ""}
+                      onChange={(event) => {
+                        const action = event.target.value as
+                          | NonNullable<CaptainPilot["followUps"]>[number]["action"]
+                          | "";
+                        const rest = (p.followUps ?? []).filter((f) => f.thread !== row.id);
+                        set({
+                          followUps:
+                            action && row.run
+                              ? [...rest, { thread: row.id, run: row.run, action }]
+                              : rest,
+                        });
+                      }}
+                    >
+                      <option value="">{gt`Automatic`}</option>
+                      <option value="Test">{gt`Test`}</option>
+                      <option value="Review">{gt`Review`}</option>
+                      <option value="Decide">{gt`Decide`}</option>
+                      <option value="Merge">{gt`Merge`}</option>
+                      <option value="Unblock">{gt`Unblock`}</option>
+                    </select>
+                  )}
                 </div>
               ))}
             </div>

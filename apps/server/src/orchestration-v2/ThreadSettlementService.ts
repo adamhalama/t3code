@@ -497,6 +497,14 @@ export const make = Effect.gen(function* () {
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const candidates = threads.filter((thread) => {
       const binding = activeBinding(settings.captainPilot, thread);
+      if (
+        settings.captainPilot.mode === "active" &&
+        ((thread.captainId && !binding) ||
+          settings.captainPilot.followUps?.some(
+            (item) => item.thread === thread.id && item.run === thread.latestRunId,
+          ))
+      )
+        return false;
       if (binding)
         return (
           !!thread.captainId &&
@@ -1252,6 +1260,9 @@ export const make = Effect.gen(function* () {
         shell.projectId !== row.project ||
         shell.deletedAt ||
         shell.archivedAt ||
+        config.followUps?.some(
+          (item) => item.thread === threadId && item.run === shell.latestRunId,
+        ) ||
         shell.status !== "completed" ||
         !shell.latestRunId ||
         shell.settledAt ||

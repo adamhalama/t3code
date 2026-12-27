@@ -19567,6 +19567,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         const pilot = yield* pilotSettings;
         const binding = activeBinding(pilot, thread);
+        if (
+          pilot.mode === "active" &&
+          ((thread.captainId && !binding) ||
+            pilot.followUps?.some((item) => item.thread === thread.id && item.run === latest?.id))
+        )
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "A human follow-up or missing captain prevents automatic settlement.",
+          });
         const auto = yield* Captain.PilotSettlement;
         if (
           (auto || binding) &&

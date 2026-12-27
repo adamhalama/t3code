@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "./models.ts";
 export const QUIET_VIEW = "Unassigned";
 export const MISSING_VIEW = "Missing captain";
 type Input = {
+  followUp?: string | undefined;
   explicitReview?: boolean | undefined;
   isCaptain?: boolean | undefined;
   captainView?: string | undefined;
@@ -55,6 +56,7 @@ export function captainPlacement(thread: Input): {
     return attention(actions.map((a) => a.charAt(0).toUpperCase() + a.slice(1)).join(" · "));
   if (thread.latestRun?.status === "failed" || thread.runtime?.status === "failed")
     return attention("Failed");
+  if (thread.followUp) return attention(thread.followUp);
   if (thread.captainView === MISSING_VIEW) return { section: "inspect", reason: "Check ownership" };
   if (
     thread.captainView &&

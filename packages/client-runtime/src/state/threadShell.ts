@@ -376,6 +376,7 @@ function sameQuietThreadShell(
     previous.environmentId === next.environmentId &&
     previous.captainView === next.captainView &&
     previous.isCaptain === next.isCaptain &&
+    previous.followUp === next.followUp &&
     previous.explicitReview === next.explicitReview &&
     previous.connectionPhase === next.connectionPhase &&
     previous.pendingSubagentRequest === next.pendingSubagentRequest &&
@@ -536,6 +537,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   // for every listed thread. Replaced source objects can be collected.
   const reviewCopies = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
   const explicit = new WeakSet<OrchestrationV2ThreadShell>();
+  const followUps = new WeakMap<OrchestrationV2ThreadShell, string>();
   const names = new WeakMap<OrchestrationV2ThreadShell, string>();
   const shown = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
   const scopedThreads = new WeakMap<
@@ -570,6 +572,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         shell.runtime?.status === "failed";
       value = {
         ...shell,
+        followUp: followUps.get(thread),
         explicitReview: explicit.has(thread),
         isCaptain: names.has(thread) && names.get(thread) !== QUIET_VIEW && !thread.captainId,
         captainView: names.get(thread),
@@ -616,7 +619,7 @@ export function createEnvironmentThreadShellAtoms(input: {
       // Linked machines without active routing may share a display preference, never a roster.
       const pilot =
         host?.mode === "active" && host.sidebar && host.focus && host.focusLinked
-          ? { ...host, roster: [] }
+          ? { ...host, roster: [], followUps: [] }
           : own;
       if (pilot?.mode === "active" && pilot.sidebar && (pilot.roster.length || pilot.focus)) {
         const eligible = new Set(
@@ -665,11 +668,20 @@ export function createEnvironmentThreadShellAtoms(input: {
                   ? MISSING_VIEW
                   : QUIET_VIEW;
           if (!name) return thread;
+          const action = pilot.followUps?.find(
+            (item) => item.thread === thread.id && item.run === thread.latestRunId,
+          )?.action;
           let view = shown.get(thread);
-          if (!view || names.get(view) !== name || explicit.has(view) !== !!pilot.explicitReview) {
+          if (
+            !view ||
+            names.get(view) !== name ||
+            followUps.get(view) !== action ||
+            explicit.has(view) !== !!pilot.explicitReview
+          ) {
             view = { ...thread };
             shown.set(thread, view);
             names.set(view, name);
+            if (action) followUps.set(view, action);
             if (pilot.explicitReview) explicit.add(view);
           }
           return view;

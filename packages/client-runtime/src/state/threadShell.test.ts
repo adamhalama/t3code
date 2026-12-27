@@ -541,6 +541,23 @@ describe("v2 thread shell lists", () => {
       expect(first()?.isCaptain).toBe(true);
       registry.set(pilot, {
         ...settings,
+        captainPilot: {
+          ...settings.captainPilot,
+          followUps: [{ thread: root.id, run: "test-review", action: "Decide" }],
+        },
+      });
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...root, latestRunId: RunId.make("test-review") }],
+      });
+      expect(first()?.followUp).toBe("Decide");
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [{ ...root, latestRunId: RunId.make("next") }],
+      });
+      expect(first()?.followUp).toBeUndefined();
+      registry.set(pilot, {
+        ...settings,
         captainPilot: { ...settings.captainPilot, explicitReview: true },
       });
       expect(first()?.explicitReview).toBe(true);

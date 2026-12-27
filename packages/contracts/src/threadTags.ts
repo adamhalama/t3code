@@ -74,6 +74,15 @@ export const CaptainPilot = Schema.Struct({
   explicitReview: Schema.optionalKey(Schema.Boolean),
   focus: Schema.optionalKey(Schema.Boolean),
   focusLinked: Schema.optionalKey(Schema.Boolean),
+  followUps: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        thread: Schema.NonEmptyString,
+        run: Schema.NonEmptyString,
+        action: Schema.Literals(["Test", "Review", "Decide", "Merge", "Unblock"]),
+      }),
+    ),
+  ),
   roster: Schema.Array(
     Schema.Struct({
       automatic: Schema.optionalKey(Schema.Boolean),

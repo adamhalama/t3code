@@ -12,6 +12,8 @@ Choose one machine in **Settings → Labs → Captain management**. Turn on Peer
 - Registration happens after launch validation and before worker creation. If creation fails after registration, the planner can remain enrolled. Switch to Observe to remove it. Turning off automatic registration leaves existing relationships and delivery intact. Off pauses captain routing and restores ordinary T3 behavior.
 - For new automatically routed workers, terminal runs post a result card containing the worker ID, run ID and status. A retry or restart deduplicates by worker and run. The card's digest is its run ID for acknowledgment. This is separate from signed-off evidence. Read the worker, check what happened, and acknowledge the card. Mark a human action on the worker or on your own planner thread. Do not mark a linked PR for review merely because it exists.
 
+Under **See placement reasons**, select Test, Review, Decide, Merge or Unblock for a completed result. Automatic clears that follow-up. A new run supersedes it. The server holds automatic settlement while a follow-up is current or a worker has lost its captain. A replacement captain needs a fresh handle. Never reassign an old worker by editing its tags.
+
 ## Run a pilot
 
 1. Stop the old app and its server before the version change. Save the old app and a complete copy of the actual T3 home, including userdata, secrets, attachments and all SQLite companions. Verify that the snapshot opens in an isolated profile. Protect it like a login. Retain the old app outside any update destination.

@@ -205,6 +205,7 @@ function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolea
 
 export interface EnvironmentThreadShell {
   readonly explicitReview?: boolean | undefined;
+  readonly followUp?: string | undefined;
   readonly isCaptain?: boolean | undefined;
   readonly captainView?: string | undefined;
   readonly environmentId: EnvironmentId;

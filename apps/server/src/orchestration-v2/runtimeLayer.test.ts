@@ -2594,6 +2594,26 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             },
           ],
         });
+        const pilot = (yield* settings.getSettings).captainPilot;
+        for (const [index, p] of [
+          { ...pilot, followUps: [{ thread: threadId, run: run.id, action: "Test" as const }] },
+          { ...pilot, roster: [] },
+        ].entries()) {
+          yield* settings.updateSettings({ captainPilot: p });
+          const refusal = yield* orchestrator
+            .dispatch({
+              type: "thread.auto-settle",
+              threadId,
+              commandId: CommandId.make("refuse-auto-" + index),
+              snapshotAt: (yield* orchestrator.getThreadProjection(threadId)).thread.updatedAt,
+            })
+            .pipe(Effect.flip);
+          assert.match(
+            String("cause" in refusal ? refusal.cause : refusal),
+            /follow-up or missing captain/,
+          );
+        }
+        yield* settings.updateSettings({ captainPilot: pilot });
         yield* orchestrator.dispatch({
           type: "thread.pin",
           commandId: CommandId.make("pin-auto"),

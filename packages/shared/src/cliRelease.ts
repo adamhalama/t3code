@@ -1,6 +1,7 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { FORK_DOWNLOAD_URL } from "./forkIdentity.ts";
 import { compareSemverVersions } from "./semver.ts";
 
 const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
@@ -103,10 +104,9 @@ export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
   return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
 }
 
-export function desktopDownloadPage(channel: "latest" | "nightly"): string {
-  return channel === "nightly"
-    ? "https://t3.codes/download?channel=nightly"
-    : "https://t3.codes/download";
+export function desktopDownloadPage(_channel: "latest" | "nightly"): string {
+  // fork: desktop releases are stable only. CLI and SSH runtime downloads still use upstream.
+  return FORK_DOWNLOAD_URL;
 }
 
 /**

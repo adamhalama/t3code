@@ -93,11 +93,13 @@ The last matching rule in `keybindings.json` wins, even across different command
 - On desktop, `Ctrl+Tab` (`thread.next`) and `Ctrl+Shift+Tab` (`thread.previous`) cycle through the sidebar in the same order as `mod+1` through `mod+9`. Browsers reserve these shortcuts for tabs.
 - To switch by visit history, assign shortcuts to `thread.recent.next` and `thread.recent.previous` in **Settings → Keybindings**. With a Ctrl shortcut, hold Ctrl to see the list, press Tab to move, then release Ctrl to open the selected thread. Press Escape to cancel.
 - `chat.new` / `chat.newLocal` / `chat.newWithoutProject` (`mod+alt+n`): Start new threads using your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
+- `thread.recent.next` (`ctrl+tab` on every platform) / `thread.recent.previous` (`ctrl+shift+tab`): Switch between recently opened threads, including unsent drafts. A quick tap opens the previous thread, so repeated taps toggle between the two most recent. Hold Ctrl to see the list: Tab or Shift+Tab moves, releasing Ctrl opens the selected thread, Escape stays. While the list is open, `ctrl+l` folds it into the sidebar chip and back. The list skips archived and deleted threads and discarded drafts. It starts empty each time the app starts. Threads you left more than 30 minutes ago drop out of it, except the one you came from; change this under **Settings → General → Recent threads timeout**. <!-- fork: recent thread switcher -->
 
 ## Reserved and platform shortcuts
 
 - `mod+w` (desktop) closes the focused terminal, the selected range of right-panel tabs, or the active tab if there is no range. On web, browsers intercept `mod+w`. Rebind `rightPanel.close` and `terminal.close` to a shortcut such as `alt+w`.
 - `mod+shift+t`: Reopens the last closed panel tab (files, diffs, PRs, browsers, devices) in order. Browser tabs reopen as fresh sessions. Rebind on web if your browser intercepts it.
+- `ctrl+tab` / `ctrl+shift+tab` (web): Browsers switch their own tabs and do not pass these keys to the page. Use the recent thread switcher in the desktop app, or bind `thread.recent.next` and `thread.recent.previous` to another shortcut. <!-- fork: recent thread switcher -->
 - Keep `!terminalFocus` when remapping shortcuts that shouldn't intercept terminal input. `sidebar.toggle` ignores `Ctrl+B` inside terminals so `tmux` keeps its prefix (`Cmd+B` still works on macOS).
 
 ## Desktop quit shortcut

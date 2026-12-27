@@ -388,12 +388,12 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         yield* fs.remove(aliasDir, { recursive: true });
 
         // Each app version stages a new runtime and prunes old ones; the backend moves `current`.
-        const runtimes = path.join(linuxHome, ".t3", "wsl-runtime");
+        const runtimes = path.join(linuxHome, ".t3-fork", "wsl-runtime");
         for (const id of ["sha256-old", "sha256-new"]) {
           yield* fs.makeDirectory(path.join(runtimes, id), { recursive: true });
           yield* fs.writeFileString(
             path.join(runtimes, id, "t3"),
-            `#!/bin/sh\necho "$0 $* via $T3CODE_CLI_PATH"\n`,
+            `#!/bin/sh\necho "$0 $* via $T3CODE_CLI_PATH home=$T3CODE_HOME"\n`,
             { mode: 0o755 },
           );
           yield* fs.remove(path.join(runtimes, "current")).pipe(Effect.ignore);
@@ -402,7 +402,7 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
         yield* fs.remove(path.join(runtimes, "sha256-old"), { recursive: true });
         // Pruning spares a runtime only while a process names its real folder.
         expect(runT3().stdout).toBe(
-          `${path.join(yield* fs.realPath(runtimes), "sha256-new", "t3")} --version via ${installed}\n`,
+          `${path.join(yield* fs.realPath(runtimes), "sha256-new", "t3")} --version via ${installed} home=${linuxHome}/.t3-fork\n`,
         );
 
         const theirs = path.join(linuxHome, "bin", "t3");

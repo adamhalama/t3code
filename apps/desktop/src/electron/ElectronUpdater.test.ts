@@ -5,6 +5,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -52,6 +53,17 @@ const childProcess = NodeModule.createRequire(import.meta.url)("node:child_proce
 describe.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
   "ElectronUpdater macOS install",
   () => {
+    it.effect("the fork uses its ZIP installer and refuses to quit without a staged app", () =>
+      Effect.gen(function* () {
+        const updater = yield* ElectronUpdater.ElectronUpdater;
+        yield* updater.prepareInstall;
+        const failure = yield* Effect.flip(
+          updater.quitAndInstall({ isSilent: true, isForceRunAfter: true }),
+        );
+        assert.equal(failure._tag, "ElectronUpdaterQuitAndInstallError");
+        assert.include(String(failure.cause), "Download the update before installing.");
+      }).pipe(Effect.provide(ElectronUpdater.layer)),
+    );
     it.effect(
       "retries a failed macOS install without fetching the staged archive again and stages a replacement",
       () =>
@@ -107,7 +119,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
           });
           yield* updater.prepareInstall;
           assert.equal(checkForUpdates.mock.calls.length, 2);
-        }).pipe(Effect.provide(ElectronUpdater.layer)),
+        }).pipe(
+          // fork: keep exercising upstream's native Squirrel adapter explicitly.
+          Effect.provide(
+            Layer.succeed(ElectronUpdater.ElectronUpdater, ElectronUpdater.makeWithUpdater(autoUpdater)),
+          ),
+        ),
     );
   },
 );

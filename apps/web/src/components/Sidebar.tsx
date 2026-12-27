@@ -242,6 +242,12 @@ import {
   restrictCarriedRowsToScrollContent,
 } from "./Sidebar.drag";
 import { SidebarPointerSensor } from "./Sidebar.pointer";
+// fork: Ctrl+Tab recent thread switcher
+import {
+  useRecentSwitcherRevealKey,
+  useRecentThreadsStore,
+  withRecentSwitcherReveal,
+} from "../fork/recentThreads/recentThreadsStore";
 import { createSidebarListMotion } from "./Sidebar.motion";
 import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "./Sidebar.snooze";
@@ -641,14 +647,8 @@ function useSidebarThreads(input: {
     olderSettledShelf,
     shelves.listedSettledThreads,
   );
-  const {
-    settledCount,
-    hiddenSettledCount,
-    renderedSettledThreads,
-    visibleSnoozedThreads,
-    visibleWorkingThreads,
-  } = shelves;
-  const projectFolders =
+  const { settledCount, hiddenSettledCount } = shelves;
+  const baseProjectFolders =
     folderGroups === null
       ? null
       : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
@@ -673,8 +673,47 @@ function useSidebarThreads(input: {
                 ],
             hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
             canShowLess: showAll && hidden.length > 0,
+            allThreads: folder.threads,
           };
         });
+  // fork: the Ctrl+Tab switcher shows its selection inside closed shelves and folders
+  const switcherRevealKey = useRecentSwitcherRevealKey([
+    { threads: settledThreads, shown: shelves.renderedSettledThreads },
+    { threads: snoozedThreads, shown: shelves.visibleSnoozedThreads },
+    { threads: workingThreads, shown: shelves.visibleWorkingThreads },
+    ...(baseProjectFolders ?? []).map((folder) => ({
+      threads: folder.allThreads,
+      shown: folder.threads,
+    })),
+  ]);
+  const renderedSettledThreads = withRecentSwitcherReveal(
+    shelves.renderedSettledThreads,
+    settledThreads,
+    switcherRevealKey,
+  );
+  const visibleSnoozedThreads = withRecentSwitcherReveal(
+    shelves.visibleSnoozedThreads,
+    snoozedThreads,
+    switcherRevealKey,
+  );
+  const visibleWorkingThreads = withRecentSwitcherReveal(
+    shelves.visibleWorkingThreads,
+    workingThreads,
+    switcherRevealKey,
+  );
+  const projectFolders =
+    baseProjectFolders?.map(({ allThreads, ...folder }) => {
+      const threads = withRecentSwitcherReveal(folder.threads, allThreads, switcherRevealKey);
+      return threads === folder.threads
+        ? folder
+        : {
+            ...folder,
+            threads,
+            hiddenThreads: folder.hiddenThreads.filter(
+              (thread) => threadShellKey(thread) !== switcherRevealKey,
+            ),
+          };
+    }) ?? null;
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
@@ -3727,7 +3766,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadByKey,
   ]);
 
-  const showJumpHints = useThreadJumpHintsVisible(keybindings, shortcutPanelRef);
+  const jumpHintsVisible = useThreadJumpHintsVisible(keybindings, shortcutPanelRef);
+  // fork: the Ctrl+Tab switcher's numbers take the jump hints' place while it is open
+  const recentSwitcherOpen = useRecentThreadsStore(
+    (state) => jumpHintsVisible && state.switcher.phase === "open",
+  );
+  const showJumpHints = jumpHintsVisible && !recentSwitcherOpen;
   const draftJumpLabelById = showJumpHints
     ? new Map(
         listedDraftIds.flatMap((id) => {

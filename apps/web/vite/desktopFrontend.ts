@@ -18,6 +18,7 @@ import {
   frontendProof,
   isDevProxiedPath,
 } from "@t3tools/shared/devProxy";
+import { FORK_T3_HOME_DIR_NAME } from "@t3tools/shared/forkIdentity";
 
 // Keep the private key outside Vite's served workspace. A new checkout at a reused path
 // must not inherit the trust granted to the previous one.
@@ -46,7 +47,8 @@ function worktreeKey(root: string, directory: string) {
 }
 
 export function desktopFrontendPlugin(
-  keyDirectory = NodePath.join(NodeOS.homedir(), ".t3", "frontend-keys"),
+  // fork: keep the development frontend's keys in the fork's home.
+  keyDirectory = NodePath.join(NodeOS.homedir(), FORK_T3_HOME_DIR_NAME, "frontend-keys"),
 ): Plugin {
   return {
     name: "t3code:desktop-frontend",

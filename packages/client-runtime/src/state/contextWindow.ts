@@ -9,13 +9,13 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveIdleCompaction, type ServerSettings } from "@t3tools/contracts/settings";
 import {
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
-  COMPACTION_SUGGESTION_MIN_TOKENS,
   isClaudeResumeCompactionQuestion,
 } from "@t3tools/shared/claudeCompaction";
 import * as DateTime from "effect/DateTime";
 
 import { resolvePendingHandoff } from "../handoff.ts";
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
+import { isWorthWarning, promptCacheExpiresAtMs } from "./promptCache.ts"; // fork: prompt cache
 
 // Fallback TTL: Claude's 1h cache plus slack.
 const CLAUDE_RESUME_COMPACTION_FALLBACK_MS = 70 * 60_000;
@@ -277,17 +277,22 @@ export function hasDismissedResumeCompaction(
 }
 
 export function resumeCompactionAvailableAtMs(input: {
+  readonly model?: string | null | undefined; // fork: cache lifetimes vary by model
   readonly provider: string | null | undefined;
   readonly usedTokens: number | null | undefined;
   readonly updatedAt: string | null | undefined;
   readonly promptCacheTtlMs?: number | undefined;
 }): number | null {
-  if (
-    input.provider !== "claudeAgent" ||
-    (input.usedTokens ?? 0) < COMPACTION_SUGGESTION_MIN_TOKENS
-  ) {
-    return null;
+  // fork: use the same threshold and OpenCode deadlines as the cache chip.
+  if (!isWorthWarning({ tokens: input.usedTokens ?? 0, coldCostUsd: null })) return null;
+  if (input.provider === "opencode") {
+    return promptCacheExpiresAtMs({
+      driver: input.provider,
+      model: input.model,
+      usage: { updatedAt: input.updatedAt ?? "" },
+    });
   }
+  if (input.provider !== "claudeAgent") return null;
 
   const updatedAt = Date.parse(input.updatedAt ?? "");
   if (!Number.isFinite(updatedAt)) return null;
@@ -296,6 +301,7 @@ export function resumeCompactionAvailableAtMs(input: {
 
 export function shouldOfferResumeCompaction(input: {
   readonly provider: string | null | undefined;
+  readonly model?: string | null | undefined; // fork: prompt cache lifetimes are per model
   readonly usedTokens: number | null | undefined;
   readonly updatedAt: string | null | undefined;
   readonly promptCacheTtlMs?: number | undefined;

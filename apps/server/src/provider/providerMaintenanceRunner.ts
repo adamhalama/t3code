@@ -45,6 +45,8 @@ import {
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+// fork: share credential filtering with provider turn failures.
+import { redactProviderFailureText } from "@t3tools/provider-core/server/failure";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const UPDATE_OUTPUT_MAX_BYTES = 10_000;
@@ -259,7 +261,11 @@ function toProgressLine(line: string): string | null {
   if (/\x1b(?:\[[0-9]*)?$/.test(line)) {
     return null;
   }
-  const text = NodeUtil.stripVTControlCharacters(line).replace(/\s+/g, " ").trim();
+  // fork: redact before clipping a URL or credential in the progress or failure summary.
+  const text = redactProviderFailureText(NodeUtil.stripVTControlCharacters(line)).replace(
+    /\s+/g,
+    " ",
+  );
   if (text.length === 0) {
     return null;
   }
@@ -313,7 +319,19 @@ function commandOutput(result: ProviderMaintenanceCommandResult): string | null 
   if (!output) {
     return null;
   }
-  return truncateText(output, UPDATE_OUTPUT_MAX_BYTES);
+  // fork: the detailed output is also sent to clients.
+  return truncateText(
+    redactProviderFailureText(NodeUtil.stripVTControlCharacters(output)),
+    UPDATE_OUTPUT_MAX_BYTES,
+  );
+}
+
+// fork: OpenCode frames its error with a method banner, a retry hint and a bare “Failed” footer.
+function failureLine(line: string): string | null {
+  const text = toProgressLine(line);
+  if (!text || /^(?:┌|● Using method:|│ Retry\b)/i.test(text)) return null;
+  const reason = text.replace(/^[│■└]\s*/, "");
+  return !reason || /^(?:failed|error)[.!:]?$/i.test(reason) ? null : reason;
 }
 
 const NPM_ERROR_DETAIL =
@@ -327,7 +345,7 @@ function failureReason(result: ProviderMaintenanceCommandResult): string | null 
   const streams = [result.stderr, result.stdout].map((output) =>
     output
       .split(/\r\n|\r|\n/)
-      .map(toProgressLine)
+      .map(failureLine)
       .filter((line) => line !== null),
   );
   const [stderr = []] = streams;
@@ -342,7 +360,10 @@ function failureReason(result: ProviderMaintenanceCommandResult): string | null 
     npmError ??
     lastMatching((line) => /\bE(?!RROR\b)[A-Z]{2,}: /.test(line)) ??
     lastMatching(
-      (line) => /error|fail/i.test(line) && !/A complete log of this run can be found/.test(line),
+      // fork: include the update service's HTTP detail even without an error prefix.
+      (line) =>
+        /error|fail|\bHTTP [45]\d\d\b/i.test(line) &&
+        !/A complete log of this run can be found/.test(line),
     ) ??
     streams.map((lines) => lines.at(-1)).find(Boolean) ??
     null
@@ -812,11 +833,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               );
             }
             if (result.exitCode !== 0) {
+              // fork: keep installer arguments and output out of the server log.
               yield* Effect.logWarning("Provider update command failed", {
                 provider,
-                command: command && describeCommand(command),
                 exitCode: result.exitCode,
-                output: commandOutput(result),
               });
               return yield* finish(
                 makeUpdateState({

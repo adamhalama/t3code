@@ -519,6 +519,9 @@ import {
   codexArtifactTemplatePromptToAppend,
   type CodexArtifactTemplate,
 } from "@t3tools/shared/codexArtifactTemplates";
+import { usePromptCacheColdSend } from "../fork/promptCache/usePromptCacheColdSend"; // fork: prompt cache
+import { promptCacheModel } from "@t3tools/client-runtime/state/prompt-cache"; // fork: prompt cache
+import { toServerClock } from "@t3tools/client-runtime/clock"; // fork: prompt cache
 
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
@@ -779,8 +782,10 @@ export default function ChatView(props: ChatViewProps) {
   const activeProviderThread = serverProjection?.providerThreads.find(
     (thread) => thread.id === serverProjection.thread.activeProviderThreadId,
   );
+  // fork: the meter and prompt cache must both ignore rolled-back turns.
+  const activeProviderTurns = serverProjection ? keptProviderTurns(serverProjection) : [];
   const activeThreadLiveTokenUsage = latestProviderTurnTokenUsage(
-    serverProjection ? keptProviderTurns(serverProjection) : [],
+    activeProviderTurns,
     serverProjection,
     activeProviderThread,
   );
@@ -3122,12 +3127,29 @@ export default function ChatView(props: ChatViewProps) {
     multipleModelSelections === null
       ? resumeCompactionAvailableAtMs({
           provider: selectedProvider,
+          // fork: a different send model cannot reuse this cache.
+          model: promptCacheModel({
+            turns: activeProviderTurns,
+            usage: activeThreadLiveTokenUsage,
+            sendModel: pendingHandoffSelection?.model,
+          }),
           usedTokens: activeContextWindow.usedTokens,
           updatedAt: activeContextWindow.updatedAt,
           promptCacheTtlMs: activeThreadLiveTokenUsage?.promptCacheTtlMs,
         })
       : null;
-  const resumeCompactionAvailable = useDeadlinePassed(resumeCompactionDeadlineMs);
+  // fork: the deadline belongs to the server. The send gate rechecks it at send time.
+  const resumeCompactionAvailable = useDeadlinePassed(
+    resumeCompactionDeadlineMs === null
+      ? null
+      : resumeCompactionDeadlineMs - toServerClock(environmentId, 0),
+  );
+  const resumeCompactionTokensAt = (now: string) =>
+    activeContextWindow &&
+    resumeCompactionDeadlineMs !== null &&
+    Date.parse(now) >= resumeCompactionDeadlineMs
+      ? activeContextWindow.usedTokens
+      : null;
   const resumeCompactionTokens =
     activeContextWindow && resumeCompactionAvailable ? activeContextWindow.usedTokens : null;
   const [fullHistoryThreadKeys, setFullHistoryThreadKeys] = useState<ReadonlySet<string>>(
@@ -3661,6 +3683,14 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  // fork: prompt cache, asks before a send compacts a thread whose cache went cold
+  const promptCacheSend = usePromptCacheColdSend({
+    threadRef: routeThreadRef,
+    threadKey: routeThreadKey,
+    resumeCompactionTokensAt,
+    onCompactContext,
+    compactDisabled,
+  });
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -3707,6 +3737,7 @@ export default function ChatView(props: ChatViewProps) {
     freshSessionAvailable: freshSessionCommandAvailable,
     onForkLatest,
     resumeCompactionTokens,
+    promptCacheSend: promptCacheSend.gate, // fork: prompt cache
     usageLimitsKey,
     usageLimitsOffered,
     openUsageLimits,
@@ -5045,6 +5076,8 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}
       />
+      {/* fork: prompt cache */}
+      {promptCacheSend.dialog}
     </div>
   );
   return (

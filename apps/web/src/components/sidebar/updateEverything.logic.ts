@@ -10,6 +10,7 @@ import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { forkServerUpdateVersion, isForkVersion } from "@t3tools/shared/forkIdentity"; // fork: server targets
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
@@ -89,6 +90,8 @@ export function resolveFleetTargetVersion(
   appTarget: string,
   registryVersion: string | null,
 ): string {
+  // fork: npm latest can be newer than the upstream release this desktop build uses.
+  if (isForkVersion(appTarget)) return appTarget;
   return registryVersion !== null &&
     cliReleaseChannelOf(registryVersion) === cliReleaseChannelOf(appTarget) &&
     compareSemverVersions(registryVersion, appTarget) > 0
@@ -160,7 +163,7 @@ export function collectServerUpdateTargets(
       selfUpdate,
       installation: config.environment.capabilities.serverInstallation,
       desktopAppUpdate,
-      targetVersion,
+      targetVersion: forkServerUpdateVersion(targetVersion, selfUpdate), // fork: include staging and retries
     };
     targets.push(target);
   }

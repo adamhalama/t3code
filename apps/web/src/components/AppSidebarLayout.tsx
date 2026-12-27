@@ -41,8 +41,8 @@ import {
   usePanelNavigationSuppression,
 } from "../panelAnimations";
 import { BackgroundThreadAnnouncer } from "./BackgroundThreadAnnouncer";
+import { RecentThreadSwitcher } from "../fork/recentThreads/RecentThreadSwitcher"; // fork
 import { HistorySwipeNavigation } from "./HistorySwipeNavigation";
-import { RecentThreadSwitcher } from "./recentThreads/RecentThreadSwitcher";
 import ThreadSidebar from "./Sidebar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
@@ -518,7 +518,8 @@ export function AppSidebarLayout({
         ) : null}
         {children}
         <BackgroundThreadAnnouncer />
-        <RecentThreadSwitcher />
+        {/* fork: Ctrl+Tab recent thread switcher, off where the shell has no sidebar */}
+        {showSidebar ? <RecentThreadSwitcher /> : null}
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>

@@ -38,6 +38,13 @@ import {
   JumpHintBadge,
   sidebarCardHeightRem,
 } from "./SidebarThreadRow";
+// fork: sidebar markers for drafts in Ctrl+Tab
+import { recentDraftKey } from "../../fork/recentThreads/recentThreadsMru";
+import { useRecentThreadRowState } from "../../fork/recentThreads/recentThreadsStore";
+import {
+  RecentThreadRowBadge,
+  recentThreadRowClassName,
+} from "../../fork/recentThreads/RecentThreadRowBadge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { resolveSidebarRowLines, type SidebarRowLayout } from "./sidebarRowLayout";
 
@@ -182,6 +189,9 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
               other: part`${{ count: attachmentCount }} attachments`,
             },
           )}`;
+  // fork: identify the row in the switcher
+  const recentKey = recentDraftKey(draftId);
+  const recentRow = useRecentThreadRowState(recentKey);
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
     statusLabel: gt`Unsent draft`,
@@ -220,10 +230,12 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   };
   return (
     <li className="list-none py-0.5">
+      {/* fork: connect the draft row to the switcher */}
       <div
         role="button"
         tabIndex={0}
         data-sidebar-row={`draft:${draftId}`}
+        data-recent-switch-commit={recentKey}
         aria-label={accessibility.label}
         aria-current={accessibility.current}
         data-testid="sidebar-draft-row"
@@ -233,6 +245,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
             ? "bg-sidebar-row-active forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
             : draftSurfaceClassName,
           isFileDragOver && "ring-1 ring-inset ring-primary/70",
+          recentThreadRowClassName(recentRow), // fork: Ctrl+Tab switcher highlight
         )}
         {...fileDropHandlers}
         onClick={handleActivate}
@@ -264,23 +277,28 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
                 props.jumpLabel && JUMP_HINT_SLOT_CLASS_NAME,
               )}
             >
-              <SharedTooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={gt`Discard draft`}
-                    onClick={handleDiscard}
-                    className="pointer-events-none inline-flex cursor-pointer items-center rounded-md bg-transparent px-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100"
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                }
-                label={
-                  <>
-                    <T>Discard draft</T>
-                  </>
-                }
-              />
+              {/* fork: the recent number takes the discard slot while switching */}
+              {recentRow !== null ? (
+                <RecentThreadRowBadge state={recentRow} />
+              ) : (
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt`Discard draft`}
+                      onClick={handleDiscard}
+                      className="pointer-events-none inline-flex cursor-pointer items-center rounded-md bg-transparent px-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100"
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  }
+                  label={
+                    <>
+                      <T>Discard draft</T>
+                    </>
+                  }
+                />
+              )}
               {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
             </span>
           </div>

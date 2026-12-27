@@ -1692,7 +1692,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             forwarded.command === "workspace.focusPrevious" ||
             forwarded.command === "preview.focusUrl" ||
             forwarded.command === "rightPanel.toggle" ||
-            forwarded.command === "thread.copyReference"
+            forwarded.command === "thread.copyReference" ||
+            // fork: the Ctrl+Tab switcher must hear the modifier's release in the app
+            forwarded.command === "thread.recent.next" ||
+            forwarded.command === "thread.recent.previous"
           ) {
             // DOM focus in the renderer cannot by itself release the guest's native keyboard focus.
             host.focus();

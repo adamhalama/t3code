@@ -38,6 +38,7 @@ import {
   managedUpdatesMessage,
 } from "@t3tools/client-runtime/contract-labels";
 import { desktopDownloadPage, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { FORK_HAS_NIGHTLY_UPDATES } from "@t3tools/shared/forkIdentity"; // fork
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
@@ -134,6 +135,7 @@ import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/loc
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
 import { AdvancedSettings } from "./AdvancedSettings";
+import { RecentThreadsTimeoutSettingsRow } from "../../fork/recentThreads/RecentThreadsTimeoutSettingsRow"; // fork
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
 import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
@@ -352,7 +354,8 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
-      {hasDesktopBridge ? (
+      {/* fork: the fork feed has no nightly builds, so the desktop track picker is hidden. */}
+      {hasDesktopBridge && FORK_HAS_NIGHTLY_UPDATES ? (
         <SettingsRow
           {...setting("update-track")}
           description={
@@ -1055,6 +1058,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        <RecentThreadsTimeoutSettingsRow /> {/* fork: Ctrl+Tab recent thread switcher */}
       </SettingsSection>
 
       <SettingsSection id="confirmations" title={gt`Confirmations`}>

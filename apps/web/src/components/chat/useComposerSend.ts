@@ -186,6 +186,11 @@ import type { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { useTimelineFollow } from "./useTimelineFollow";
 import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
+// fork: prompt cache
+import {
+  planComposerTurnWithPromptCache,
+  type PromptCacheSendGate,
+} from "../../fork/promptCache/promptCacheSend.logic";
 
 const ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE = 3;
 
@@ -286,6 +291,7 @@ interface ComposerSendInput {
   readonly freshSessionAvailable: boolean;
   readonly onForkLatest: ForkLatest | undefined;
   readonly resumeCompactionTokens: number | null;
+  readonly promptCacheSend?: PromptCacheSendGate; // fork: prompt cache
   readonly usageLimitsKey: string | null;
   readonly usageLimitsOffered: boolean;
   readonly openUsageLimits: UsageLimitsPanel["open"];
@@ -1132,13 +1138,8 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
     const plainProjectBaseBranch = readWorktreeBaseBranch(activeProject);
-    const {
-      missingWorktreeBaseBranch,
-      baseBranchForWorktree,
-      compactBeforeSend,
-      turnDispatchMode,
-      shouldQueueBehindActiveRun,
-    } = planComposerTurn({
+    // fork: prompt cache, decides at send time and may ask before compacting a cold thread
+    let plannedTurn = planComposerTurnWithPromptCache(input.promptCacheSend, planComposerTurn, {
       messageText: messageTextForSend,
       sendQueuesBehindSetup,
       isServerThread,
@@ -1155,6 +1156,40 @@ export function useComposerSend(input: ComposerSendInput) {
       dispatchMode,
       freshContext: freshArm !== undefined,
     });
+    // fork: the cold-cache choice waits just like workspace approval below.
+    if (plannedTurn instanceof Promise) {
+      const draftBeforeChoice = useComposerDraftStore
+        .getState()
+        .getComposerDraft(composerDraftTarget);
+      sendInFlightRef.current = true;
+      try {
+        plannedTurn = await plannedTurn;
+      } finally {
+        sendInFlightRef.current = false;
+      }
+      if (
+        !plannedTurn.coldSendCancelled &&
+        composerDraftContentChanged(
+          draftBeforeChoice,
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        )
+      ) {
+        setThreadError(
+          threadIdForSend,
+          m(msg("Draft changed while preparing this message. Review it and send again.")),
+        );
+        return;
+      }
+    }
+    const {
+      missingWorktreeBaseBranch,
+      baseBranchForWorktree,
+      compactBeforeSend,
+      turnDispatchMode,
+      shouldQueueBehindActiveRun,
+      coldSendCancelled,
+    } = plannedTurn;
+    if (coldSendCancelled) return; // fork: prompt cache
     if (missingWorktreeBaseBranch) {
       setThreadError(
         threadIdForSend,

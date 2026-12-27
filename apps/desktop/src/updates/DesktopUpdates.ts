@@ -11,6 +11,7 @@ import {
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
 } from "@t3tools/contracts/ipc";
+import { FORK_UPDATE_REPOSITORY } from "@t3tools/shared/forkIdentity";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -511,7 +512,8 @@ export const make = Effect.gen(function* () {
 
   const officialFeed = Option.exists(
     appUpdateYmlConfig,
-    (feed) => feed.provider === "github" && feed.owner === "pingdotgg" && feed.repo === "t3code",
+    // fork: extracted AppImages should check the same feed as installed builds.
+    (feed) => feed.provider === "github" && `${feed.owner}/${feed.repo}` === FORK_UPDATE_REPOSITORY,
   );
   // AUR also unpacks AppImages. Leave system-owned copies to their package manager.
   const userId = yield* HostProcess.UserId;

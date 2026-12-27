@@ -172,6 +172,12 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+// fork: Ctrl+Tab recent thread switcher
+import { useRecentThreadRowState } from "../../fork/recentThreads/recentThreadsStore";
+import {
+  RecentThreadRowBadge,
+  recentThreadRowClassName,
+} from "../../fork/recentThreads/RecentThreadRowBadge";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -1045,6 +1051,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
+  const recentSwitch = useRecentThreadRowState(threadKey); // fork: Ctrl+Tab switcher
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
@@ -1291,7 +1298,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
   const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
-  const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
+  // fork: while the Ctrl+Tab switcher is open its number badge takes the time slot
+  const jumpHintLabel = snoozeMenuOpen || recentSwitch !== null ? null : props.jumpLabel;
+  const recentBadge =
+    recentSwitch === null ? null : (
+      <RecentThreadRowBadge
+        state={recentSwitch}
+        statusIcon={
+          topStatus ? (
+            <TopStatusIcon icon={topStatus.icon} className={cn("size-3.5", topStatus.className)} />
+          ) : null
+        }
+      />
+    );
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
     if (!url) return;
@@ -1329,6 +1348,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
+    recentThreadRowClassName(recentSwitch), // fork: Ctrl+Tab switcher highlight
   );
   const sortable = props.sortable;
   const sortableRootProps = sortable
@@ -2031,7 +2051,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   "relative flex h-6 shrink-0 items-center justify-end",
                   outline ? "-ml-2.5 *:not-empty:ml-2.5" : "ml-auto min-w-8",
                   props.sweepAction !== null && "hidden",
-                  jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
+                  (jumpHintLabel || recentSwitch !== null) && // fork
+                    JUMP_HINT_SLOT_CLASS_NAME,
                 )}
               >
                 <span
@@ -2161,6 +2182,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   </span>
                 )}
                 {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
+                {recentBadge}
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}
@@ -2249,7 +2271,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 className={cn(
                   "group/sidebar-status-slot relative ml-auto flex h-5 shrink-0 items-stretch justify-end text-xs",
                   props.sweepAction !== null && "hidden",
-                  jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
+                  (jumpHintLabel || recentSwitch !== null) && // fork
+                    JUMP_HINT_SLOT_CLASS_NAME,
                 )}
               >
                 <span
@@ -2335,6 +2358,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   </span>
                 ) : null}
                 {jumpHintLabel ? <JumpHintBadge label={jumpHintLabel} /> : null}
+                {recentBadge}
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}

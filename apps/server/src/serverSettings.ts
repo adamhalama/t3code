@@ -2025,7 +2025,20 @@ const make = Effect.gen(function* () {
       : undefined;
     if (!policy && !settledCaptains.length) return;
     const next = policy
-      ? yield* readCaptainWork(sql, policy, DateTime.toEpochMillis(yield* DateTime.now) / 1000)
+      ? yield* readCaptainWork(
+          sql,
+          policy,
+          DateTime.toEpochMillis(yield* DateTime.now) / 1000,
+        ).pipe(
+          // Counts help with handoff, but a stale title can reveal a hidden or deleted thread.
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(
+                  "Could not verify planner visibility. Hiding cached titles.",
+                ).pipe(Effect.as(settledCaptains.map((row) => ({ ...row, title: "" })))),
+          ),
+        )
       : [];
     if (Equal.equals(next, settledCaptains)) return;
     yield* writeSemaphore.withPermits(1)(

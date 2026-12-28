@@ -890,6 +890,10 @@ it.effect("counts only possible linked workers across refused launches and lost 
       using _peer = vi.spyOn(a.peers, "call").mockImplementation((input) => {
         if (input.tool === "t3_environment_read") return Effect.succeed({ linkedCaptains: true });
         tickets.add(String(input.arguments.clientRequestId));
+        if (input.arguments.title === "offline")
+          return Effect.fail(PeerMcpClient.transportFailure.unreachable("Offline."));
+        if (input.arguments.title === "handshake")
+          return Effect.fail(PeerMcpClient.transportFailure.gateway(502, false));
         if (input.arguments.title === "lost")
           return Effect.fail(PeerMcpClient.transportFailure.replyLost);
         return call(input);
@@ -901,7 +905,7 @@ it.effect("counts only possible linked workers across refused launches and lost 
           {
             title,
             environmentId: box.environmentId,
-            projectId: "missing",
+            projectId: title === "worktree" ? boxProject : "missing",
             clientRequestId: "same",
             message: "Check the worktree.",
           },
@@ -914,6 +918,16 @@ it.effect("counts only possible linked workers across refused launches and lost 
       expect(failureOf(yield* launch("missing"))).toMatchObject({
         code: "invalid_request",
         message: "The project was not found.",
+      });
+      expect(linked()).toBe(0);
+      for (const title of ["offline", "handshake"]) {
+        expect(failureOf(yield* launch(title))).toMatchObject({ code: "orchestration_error" });
+        expect(linked()).toBe(0);
+      }
+      yield* b.settings.updateSettings({ defaultThreadEnvMode: "worktree" });
+      expect(failureOf(yield* launch("worktree"))).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("No thread was created."),
       });
       expect(linked()).toBe(0);
       yield* Effect.all([launch("missing"), launch("lost")], { concurrency: "unbounded" });

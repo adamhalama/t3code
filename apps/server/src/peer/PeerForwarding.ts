@@ -323,7 +323,8 @@ const make = Effect.gen(function* () {
         // fork: an unknown outcome still owes a worker, even after a refused retry.
         Effect.tapError((error) =>
           refused &&
-          (error.code === "invalid_request" ||
+          (error instanceof PeerMcpClient.PeerCallNotSent ||
+            error.code === "invalid_request" ||
             error.code === "capability_denied" ||
             error.code === "model_unavailable" ||
             error.code === "runtime_mode_escalation_denied" ||

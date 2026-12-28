@@ -347,7 +347,16 @@ const make = Effect.gen(function* () {
       );
       if (body.error !== undefined) {
         return Result.fail(
-          new OrchestratorMcpFailure({ code: "invalid_request", message: body.error.message }),
+          new OrchestratorMcpFailure({
+            // fork: an internal RPC error can arrive after a worker was created.
+            code:
+              input.tool === "t3_thread_launch" &&
+              input.arguments.captain !== undefined &&
+              ![-32600, -32601, -32602].includes(body.error.code)
+                ? "orchestration_error"
+                : "invalid_request",
+            message: body.error.message,
+          }),
         );
       }
       if (body.result === undefined) {

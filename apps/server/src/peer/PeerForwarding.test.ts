@@ -2,6 +2,8 @@ import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import { PILOT_OFF } from "@t3tools/contracts/threadTags";
+import { summarizeCaptainWork } from "../orchestration-v2/CaptainWork.ts";
+import { vi } from "vite-plus/test";
 import * as Captain from "../orchestration-v2/CaptainPolicy.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -593,11 +595,13 @@ const makeLaptop = Effect.gen(function* () {
     args: Record<string, unknown>,
     capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
     captainDatabase?: string,
+    captainConfig?: McpInvocationContext.McpInvocationScope["captainConfig"],
   ) =>
     server.callTool({ name, arguments: args }).pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...scopeOf(caller, capabilities),
         captainDatabase,
+        captainConfig,
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
@@ -612,6 +616,7 @@ const makeLaptop = Effect.gen(function* () {
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
   return {
+    settings: Context.get(linking, ServerSettings.ServerSettingsService),
     links: Context.get(linking, PeerLinks.PeerLinks),
     peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
     call,
@@ -858,6 +863,69 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       expect(first).not.toContain("same-key");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("counts only possible linked workers across refused launches and lost replies", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b, seen } = yield* setupLinked("full-access");
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.writeFileString(dir + "/environment-id", laptop.environmentId);
+      const database = dir + "/mail.sqlite";
+      const captain = ThreadId.make("thread:laptop-full");
+      const owner = { name: "planner", project: liveThreadShell(captain).projectId, captain };
+      const pilot = {
+        ...PILOT_OFF,
+        mode: "active" as const,
+        automatic: true,
+        mailbox: true,
+        roster: [owner],
+      };
+      yield* a.settings.updateSettings({ captainPilot: pilot });
+      yield* b.settings.updateSettings({ captainPilot: pilot });
+      const policy = Captain.live(pilot, database)!;
+      const tickets = new Set<string>();
+      const call = a.peers.call;
+      using _peer = vi.spyOn(a.peers, "call").mockImplementation((input) => {
+        if (input.tool === "t3_environment_read") return Effect.succeed({ linkedCaptains: true });
+        tickets.add(String(input.arguments.clientRequestId));
+        if (input.arguments.title === "lost")
+          return Effect.fail(PeerMcpClient.transportFailure.replyLost);
+        return call(input);
+      });
+      const launch = (title: string) =>
+        a.call(
+          captain,
+          "t3_thread_launch",
+          {
+            title,
+            environmentId: box.environmentId,
+            projectId: "missing",
+            clientRequestId: "same",
+            message: "Check the worktree.",
+          },
+          undefined,
+          database,
+          pilot,
+        );
+      const linked = () =>
+        summarizeCaptainWork(policy, [{ captain, title: "Caller" }], [], 1)[0]!.linked;
+      expect(failureOf(yield* launch("missing"))).toMatchObject({
+        code: "invalid_request",
+        message: "The project was not found.",
+      });
+      expect(linked()).toBe(0);
+      yield* Effect.all([launch("missing"), launch("lost")], { concurrency: "unbounded" });
+      yield* launch("missing");
+      expect(linked()).toBe(1);
+      expect(tickets.size).toBe(1);
+      expect(Captain.hasLinkedLaunch(database, box.environmentId, [...tickets][0]!)).toBe(true);
+      expect((yield* Ref.get(seen)).launches).toHaveLength(0);
+    }),
+  ).pipe(
+    Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer)),
+  ),
 );
 
 it.effect("refuses an enrolled retry through a new pairing with automatic captains disabled", () =>

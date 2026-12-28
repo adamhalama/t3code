@@ -42,6 +42,7 @@ export const enrollCaptain = Effect.fn("Captain.enroll")(function* (
   project: string,
   name: string,
   service: ServerSettings.ServerSettingsService["Service"],
+  planner?: ServerSettings.PlannerCommit,
 ) {
   let current = (yield* service.getSettings).captainPilot;
   for (let attempt = 0; attempt <= ACTIVE_CAPTAIN_LIMIT; attempt++) {
@@ -67,7 +68,9 @@ export const enrollCaptain = Effect.fn("Captain.enroll")(function* (
         },
       },
       (s) => Equal.equals(s.captainPilot, before),
+      planner,
     )).captainPilot;
+    if (Equal.equals(before, current)) break;
   }
   return undefined;
 });

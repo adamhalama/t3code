@@ -224,6 +224,8 @@ const layerOrchestratorServer = (options: CoreSupportOptions = {}) =>
 it.effect(
   "a local unregistered thread can find and leave a note for the right planner only",
   () => {
+    let change: "settle" | "replace-run" | undefined;
+    let locked = false;
     const sender = McpToolAccessTestkit.liveThreadShell(threadId);
     const primary = {
       ...McpToolAccessTestkit.liveThreadShell(fullAccessThreadId),
@@ -312,6 +314,10 @@ it.effect(
       expect((yield* call(note, threadId, false, { ...captainPilot, sidebar: true })).isError).toBe(
         true,
       );
+      for (change of ["settle", "replace-run"] as const) {
+        expect(declaredFailure(yield* call(note))).toMatchObject({ code: "capability_denied" });
+      }
+      change = undefined;
       expect(read(yield* call(note))).toEqual({ recorded: true, id: "note/1" });
       expect(read(yield* call({ action: "pull" }, primary.id))).toEqual([]);
       expect(read(yield* call({ action: "pull" }, second.id))).toMatchObject([
@@ -331,6 +337,36 @@ it.effect(
           layerThreadServer({
             captainPilot,
             seedThreads: shells,
+            wrapThreads: (real) => ({
+              // The recipient settles or the caller changes runs while delivery waits.
+              withThreadLock: (id, effect) =>
+                real.withThreadLock(
+                  id,
+                  id !== second.id
+                    ? effect
+                    : Effect.sync(() => {
+                        locked = true;
+                      }).pipe(
+                        Effect.andThen(effect),
+                        Effect.ensuring(
+                          Effect.sync(() => {
+                            locked = false;
+                          }),
+                        ),
+                      ),
+                ),
+              getThreadShell: (id) =>
+                real.getThreadShell(id).pipe(
+                  Effect.map((shell) => {
+                    if (!locked || !shell) return shell;
+                    if (change === "settle" && id === second.id)
+                      return { ...shell, settledAt: shell.createdAt };
+                    if (change === "replace-run" && id === threadId)
+                      return { ...shell, activeRunId: RunId.make("next") };
+                    return shell;
+                  }),
+                ),
+            }),
           }),
         ),
       ),

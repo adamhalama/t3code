@@ -125,7 +125,11 @@ export function launch(
   );
 }
 
-export function transaction<T>(p: Policy, body: (db: NodeSqlite.DatabaseSync) => T) {
+export function transaction<T>(
+  p: Policy,
+  body: (db: NodeSqlite.DatabaseSync) => T,
+  validateOnly = false,
+) {
   using db = new NodeSqlite.DatabaseSync(p.database, { timeout: 250 });
   db.exec("BEGIN IMMEDIATE");
   bootstrap(db, p.pilot, p.env);
@@ -145,7 +149,7 @@ export function transaction<T>(p: Policy, body: (db: NodeSqlite.DatabaseSync) =>
     "roster or environment changed.",
   );
   const result = body(db);
-  db.exec("COMMIT");
+  db.exec(validateOnly ? "ROLLBACK" : "COMMIT");
   return result;
 }
 
@@ -168,9 +172,11 @@ export function reserveLinkedLaunch(
   pairedAt: string,
 ) {
   transaction(p, (db) => {
-    db.prepare(
-      "INSERT OR IGNORE INTO linked_launch(environment,ticket,captain,paired_at) VALUES(?,?,?,?)",
-    ).run(environment, ticket, captain, pairedAt);
+    const inserted = db
+      .prepare(
+        "INSERT OR IGNORE INTO linked_launch(environment,ticket,captain,paired_at) VALUES(?,?,?,?)",
+      )
+      .run(environment, ticket, captain, pairedAt);
     const saved = db
       .prepare("SELECT captain,paired_at FROM linked_launch WHERE environment=? AND ticket=?")
       .get(environment, ticket);
@@ -178,7 +184,21 @@ export function reserveLinkedLaunch(
       saved?.captain === captain && saved.paired_at === pairedAt,
       "Conflicting linked launch.",
     );
+    // fork: each attempt is possible until explicitly refused. A legacy ticket with
+    // no attempt count may already have reached the peer, even if this retry fails.
+    db.prepare(`INSERT INTO linked_attempts VALUES(?,?,?)
+      ON CONFLICT(environment,ticket) DO UPDATE SET possible=possible+1`).run(
+      environment,
+      ticket,
+      inserted.changes ? 1 : 2,
+    );
   });
+  return () =>
+    transaction(p, (db) => {
+      db.prepare(
+        "UPDATE linked_attempts SET possible=possible-1 WHERE environment=? AND ticket=? AND possible>0",
+      ).run(environment, ticket);
+    });
 }
 
 export function authorizeTag(

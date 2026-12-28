@@ -82,7 +82,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { createAttachmentId } from "../attachmentStore.ts";
+import { createAttachmentId, createPendingAttachmentId } from "../attachmentStore.ts";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
@@ -409,7 +412,7 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
   ),
 );
 
-const layerTest = Layer.mergeAll(
+const layerRuntimeTest = Layer.mergeAll(
   RuntimeLayer.layer,
   layerProjectionReplayTest,
   RuntimeLayer.layerEventSink,
@@ -425,6 +428,9 @@ const layerTest = Layer.mergeAll(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
+);
+
+const layerTest = layerRuntimeTest.pipe(
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
@@ -2376,6 +2382,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const settings = yield* ServerSettings.ServerSettingsService;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      yield* fs.writeFileString(config.environmentIdPath, "local");
       const projectId = ProjectId.make("inboxes");
       yield* seedProject({
         projectId,
@@ -2408,7 +2417,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           ? { initialMessage: { messageId: MessageId.make("msg-" + id), text, attachments: [] } }
           : {}),
       });
-      const send = (id: string) =>
+      const send = (id: string, text = "/planner\nstart") =>
         orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make("send-" + id),
@@ -2416,7 +2425,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           createdBy: "user",
           creationSource: "mobile",
           messageId: MessageId.make("follow-" + id),
-          text: "/planner\nstart",
+          text,
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
         });
@@ -2449,6 +2458,61 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       });
       yield* send("side");
       assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+      const sink = yield* EventSink.EventSinkV2;
+      yield* orchestrator.dispatch(create("empty"));
+      {
+        using _commit = vi
+          .spyOn(sink, "commitCommand")
+          .mockImplementation(({ commandId }) =>
+            Effect.fail(new EventSink.EventSinkWriteError({ commandId, eventCount: 0 })),
+          );
+        assert.equal((yield* Effect.flip(send("empty")))._tag, "OrchestratorDispatchError");
+        assert.equal(
+          (yield* Effect.flip(orchestrator.dispatch(create("missing", "$planner"))))._tag,
+          "OrchestratorDispatchError",
+        );
+      }
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+      assert.isNull(yield* orchestrator.getThreadShell(ThreadId.make("missing")));
+      yield* send("empty", "Ordinary message");
+      yield* orchestrator.dispatch(create("missing", "Ordinary message"));
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+
+      yield* orchestrator.dispatch(create("upload"));
+      const id = ChatAttachmentId.make(createPendingAttachmentId()!);
+      yield* fs.writeFile(config.attachmentsDir + "/" + id + ".png", new Uint8Array([1, 2, 3]));
+      const before = yield* fs.readDirectory(config.attachmentsDir);
+      const full = {
+        ...pilot,
+        roster: Array.from({ length: 100 }, (_, i) => ({
+          name: "lead-" + i,
+          captain: "thread-" + i,
+          project: projectId,
+        })),
+      };
+      yield* settings.updateSettings({ captainPilot: full });
+      const error = yield* ThreadMessageIntake.dispatchCommand(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("upload-first"),
+          threadId: ThreadId.make("upload"),
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("upload-msg"),
+          text: "$planner",
+          attachments: [
+            { type: "image", id, name: "test.png", mimeType: "image/png", sizeBytes: 3 },
+          ],
+          dispatchMode: { type: "queue_after_active" },
+        },
+        { managesProviders: true },
+      ).pipe(Effect.flip);
+      assert.equal(error._tag, "OrchestratorCommandRejectedError");
+      yield* settings.updateSettings({ captainPilot: { ...pilot, mode: "off" } });
+      yield* settings.updateSettings({ captainPilot: pilot });
+      assert.deepEqual(yield* fs.readDirectory(config.attachmentsDir), before);
+      assert.isNull((yield* orchestrator.getThreadShell(ThreadId.make("upload")))?.latestRunId);
+
       const first = create("web", "$planner start");
       yield* Effect.all([orchestrator.dispatch(first), send("mobile")], {
         concurrency: "unbounded",
@@ -2501,7 +2565,28 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         yield* orchestrator.dispatch(create("disabled-" + i, "/planner"));
         assert.deepEqual((yield* settings.getSettings).captainPilot.roster, roster);
       }
-    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(
+          Layer.mergeAll(
+            layerRuntimeTest.pipe(
+              Layer.provideMerge(
+                ServerSettings.layer.pipe(
+                  Layer.provide(ServerSecretStore.layer),
+                  Layer.provide(ManagedPolicy.layerTest()),
+                  Layer.provide(SqlitePersistence.layerMemory),
+                  Layer.provide(layerServerConfig),
+                ),
+              ),
+              Layer.provide(layerTestProviderInstanceRegistry),
+              Layer.provide(layerPlatformTest),
+            ),
+            layerServerConfig,
+            DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
+          ),
+        ),
+      ),
+    ),
   );
 
   it.effect("guards captain self-registration, promised output and idle-only reminders", () =>

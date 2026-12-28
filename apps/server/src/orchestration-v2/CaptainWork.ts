@@ -61,7 +61,8 @@ export function summarizeCaptainWork(
     for (const row of db
       .prepare(`SELECT l.captain, count(*) AS n FROM linked_launch l
       LEFT JOIN linked_closed c USING(environment,ticket)
-      WHERE c.ticket IS NULL GROUP BY l.captain`)
+      LEFT JOIN linked_attempts a USING(environment,ticket)
+      WHERE c.ticket IS NULL AND (l.worker IS NOT NULL OR a.possible IS NOT 0) GROUP BY l.captain`)
       .all()) {
       const owner = byThread.get(String(row.captain));
       if (owner) owner.linked += Number(row.n);

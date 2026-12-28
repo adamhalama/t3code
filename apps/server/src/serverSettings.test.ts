@@ -117,6 +117,69 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("recovers a staged planner only from its accepted first command", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      yield* fs.writeFileString(config.environmentIdPath, "local");
+      const pilot = { ...PILOT_OFF, mode: "active" as const, mailbox: true, automatic: true };
+      yield* service.updateSettings({ captainPilot: pilot });
+      const acceptedAt = "2026-09-07T00:00:00.000Z";
+      const attempt = (captain: string, accepted: boolean) =>
+        Effect.gen(function* () {
+          let staged = "";
+          yield* enrollCaptain(captain, "project", "auto-" + captain, service, {
+            commandId: "first-" + captain,
+            acceptedAt,
+            commit: Effect.gen(function* () {
+              staged = yield* fs.readFileString(config.settingsPath);
+              const saved = yield* decodeServerSettingsJson(staged);
+              assert.deepEqual(saved.captainPilot.roster, []);
+              if (accepted)
+                yield* sql`INSERT INTO orchestration_command_receipts
+                (command_id,aggregate_kind,aggregate_id,command_type,accepted_at,result_sequence,status)
+                VALUES (${"first-" + captain},'thread',${captain},'message.dispatch',${acceptedAt},1,'accepted')`;
+              // Simulate a lost commit reply.
+              return false;
+            }).pipe(Effect.orDie),
+          });
+          // Open the file as it stood at the crash, against the same receipt store.
+          yield* fs.writeFileString(config.settingsPath, staged);
+          const restarted = yield* ServerSettingsModule.ServerSettingsService.pipe(
+            Effect.flatMap((fresh) => fresh.getSettings),
+            Effect.provide(
+              Layer.fresh(
+                ServerSettingsModule.layer.pipe(Layer.provide(ManagedPolicy.layerTest())),
+              ),
+            ),
+          );
+          assert.deepEqual(
+            restarted.captainPilot.roster.map((r) => r.captain),
+            accepted ? [captain] : [],
+          );
+        });
+      yield* attempt("rejected", false);
+      assert.deepEqual((yield* service.getSettings).captainPilot.roster, []);
+      yield* attempt("accepted", true);
+      assert.deepEqual(
+        (yield* service.getSettings).captainPilot.roster.map((r) => r.captain),
+        ["accepted"],
+      );
+      assert.equal(
+        (yield* enrollCaptain("rejected", "project", "launcher", service))?.name,
+        "launcher",
+      );
+      const saved = yield* fs.readFileString(config.settingsPath);
+      assert.notInclude(saved, "pendingPlanner");
+      assert.deepEqual(
+        (yield* decodeServerSettingsJson(saved)).captainPilot.roster.map((r) => r.name),
+        ["auto-accepted", "launcher"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("publishes live settled captain work without persisting it or using active slots", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

@@ -20603,8 +20603,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedEvents: [],
       } satisfies OrchestratorV2DispatchResult;
     }
-    // fork: enroll after validation, before committing any runnable provider effect.
-    // The dispatch lock covers both a combined launch and a first send to an empty thread.
+    // fork: only a local first send can register, never a forwarded MCP write.
+    let planner: { id: ThreadId; projectId: ProjectId } | undefined;
+    const rejected = (cause: unknown) =>
+      new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
     const first =
       command.type === "thread.create"
         ? threadCreateInitialMessage(command)
@@ -20612,12 +20618,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? command
           : undefined;
     if (
+      !snapshot &&
       first &&
       isPlannerCommand(first) &&
       plan.events.some(
         (event) => event.type === "run.created" && event.threadId === first.threadId,
       ) &&
-      Captain.acceptsLinked(yield* pilotSettings)
+      Captain.acceptsLinked(
+        (yield* serverSettings.getSettings.pipe(Effect.mapError(rejected))).captainPilot,
+      )
     ) {
       const created = plan.events.find((event) => event.type === "thread.created");
       const thread =
@@ -20629,25 +20638,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: first.threadId, cause }),
             ),
           ));
-      if (thread && isNewLocalPlanner(thread)) {
-        const name = "auto-" + canonicalJsonDigest([thread.projectId, thread.id]);
-        const enrolled = yield* enrollCaptain(
-          thread.id,
-          thread.projectId,
-          name,
-          serverSettings,
-        ).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-                cause,
-              }),
-          ),
-        );
-        if (!enrolled) return yield* stale();
-      }
+      if (thread && isNewLocalPlanner(thread)) planner = thread;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const commit = eventSink
@@ -20688,6 +20679,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+    // fork: the dispatch lock covers both launch and first send. Stage the binding
+    // under the settings lock, and publish it only if this command commits.
+    let plannerResult:
+      | Exit.Exit<Effect.Success<typeof commit>, Effect.Error<typeof commit>>
+      | undefined;
+    if (planner) {
+      const name = "auto-" + canonicalJsonDigest([planner.projectId, planner.id]);
+      const enrolled = yield* enrollCaptain(planner.id, planner.projectId, name, serverSettings, {
+        commandId: command.commandId,
+        acceptedAt: DateTime.formatIso(acceptedAt),
+        commit: Effect.gen(function* () {
+          plannerResult = yield* Effect.exit(commit);
+          return Exit.isSuccess(plannerResult) && plannerResult.value.committed;
+        }),
+      }).pipe(
+        Effect.catch((cause) =>
+          plannerResult
+            ? Effect.logWarning("Could not finalize planner settings. Retrying on reload.").pipe(
+                Effect.as(undefined),
+              )
+            : Effect.fail(rejected(cause)),
+        ),
+      );
+      if (!enrolled && !plannerResult) return yield* stale();
+    }
+
     const committed = yield* snapshot
       ? serverSettings
           .withSettingsSnapshot((current) =>
@@ -20697,7 +20714,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           )
           .pipe(Effect.catchTags({ ServerSettingsError: () => Effect.fail(stale()) }))
-      : commit;
+      : (plannerResult ?? commit);
 
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({

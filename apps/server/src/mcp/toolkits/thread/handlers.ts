@@ -487,65 +487,88 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               (thread) => noteRecipient(p, caller.id, thread) ?? [],
             )
           : [];
-      const target =
-        input.action === "note" ? p.pilot.roster.find((row) => row.name === input.lead) : undefined;
-      const recipient = target
-        ? yield* threads
-            .getThreadShell(ThreadId.make(target.captain))
-            .pipe(Effect.mapError(unavailable))
-        : null;
       const worker =
         input.action === "publish" && input.worker
           ? (yield* readThread(ThreadId.make(input.worker), ["runs"])).projection
           : undefined;
       const clock = yield* Clock.Clock;
       const service = yield* ServerSettings.ServerSettingsService;
-      const value = yield* service
-        .withSettingsSnapshot((current) =>
-          Effect.try({
-            try: () => {
-              Captain.requirePolicy(
-                Equal.equals(current.captainPilot, p.pilot),
-                "Captain roster changed. Refresh and retry.",
-              );
-              const now = () => clock.currentTimeMillisUnsafe() / 1000;
-              if (input.action === "note")
-                return leaveNote(p, scope.environmentId, caller, recipient, input, now);
-              if (!registered) return { noteRecipients };
-              const result = mail(p, scope.environmentId, caller, input, now, worker);
-              if (
-                input.action !== "directory" ||
-                !("captains" in result) ||
-                !Array.isArray(result.captains) ||
-                !Array.isArray(result.topics)
-              )
-                return result;
-              const visible = new Set([result.you, ...noteRecipients.map((r) => r.lead)]);
-              const settled = (current.settledCaptains ?? []).flatMap((row) => {
-                if (!row.workers && !row.linked && !row.mail && !row.requests) return [];
-                const owner = p.pilot.roster.find((r) => r.captain === row.captain);
-                if (!owner || visible.has(owner.name)) return [];
-                visible.add(owner.name);
-                return [{ ...row, lead: owner.name }];
-              });
-              return {
-                ...result,
-                captains: result.captains.filter((name) => visible.has(name)),
-                topics: result.topics.filter(
-                  (t) => t.name !== t.owner || visible.has(String(t.owner)),
-                ),
-                settled,
-                noteRecipients,
-              };
-            },
-            catch: (error) =>
-              new OrchestratorMcpFailure({
-                code: "capability_denied",
-                message: Captain.reason(error),
-              }),
-          }),
-        )
-        .pipe(Effect.catchTags({ ServerSettingsError: unavailable }));
+      const write = (sender = caller, recipient: typeof caller | null = null) =>
+        service
+          .withSettingsSnapshot((current) =>
+            Effect.try({
+              try: () => {
+                Captain.requirePolicy(
+                  Equal.equals(current.captainPilot, p.pilot),
+                  "Captain roster changed. Refresh and retry.",
+                );
+                const now = () => clock.currentTimeMillisUnsafe() / 1000;
+                if (input.action === "note")
+                  return leaveNote(p, scope.environmentId, sender, recipient, input, now);
+                if (!registered) return { noteRecipients };
+                const result = mail(p, scope.environmentId, caller, input, now, worker);
+                if (
+                  input.action !== "directory" ||
+                  !("captains" in result) ||
+                  !Array.isArray(result.captains) ||
+                  !Array.isArray(result.topics)
+                )
+                  return result;
+                const visible = new Set([result.you, ...noteRecipients.map((r) => r.lead)]);
+                const settled = (current.settledCaptains ?? []).flatMap((row) => {
+                  if (!row.workers && !row.linked && !row.mail && !row.requests) return [];
+                  const owner = p.pilot.roster.find((r) => r.captain === row.captain);
+                  if (!owner || visible.has(owner.name)) return [];
+                  visible.add(owner.name);
+                  return [{ ...row, lead: owner.name }];
+                });
+                return {
+                  ...result,
+                  captains: result.captains.filter((name) => visible.has(name)),
+                  topics: result.topics.filter(
+                    (t) => t.name !== t.owner || visible.has(String(t.owner)),
+                  ),
+                  settled,
+                  noteRecipients,
+                };
+              },
+              catch: (error) =>
+                new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message: Captain.reason(error),
+                }),
+            }),
+          )
+          .pipe(Effect.catchTags({ ServerSettingsError: unavailable }));
+      if (input.action === "note") {
+        const target = p.pilot.roster.find((row) => row.name === input.lead);
+        const denied = new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Choose a current planner from directory.",
+        });
+        if (!target || target.captain === caller.id) return yield* denied;
+        const id = ThreadId.make(target.captain);
+        const shell = (key: ThreadId) =>
+          threads.getThreadShell(key).pipe(Effect.mapError(unavailable));
+        // fork: only lock two independent roots, always in the same order, before settings.
+        if (!noteRecipient(p, caller.id, yield* shell(id))) return yield* denied;
+        const [first, second] =
+          caller.id < id ? ([caller.id, id] as const) : ([id, caller.id] as const);
+        const value = yield* threads.withThreadLock(
+          first,
+          threads.withThreadLock(
+            second,
+            Effect.gen(function* () {
+              const recipient = yield* shell(id);
+              const sender = yield* shell(caller.id);
+              if (!sender || sender.activeRunId !== activeRunId) return yield* denied;
+              return yield* write(sender, recipient);
+            }),
+          ),
+        );
+        return { result: yield* encodeMailbox(value).pipe(Effect.mapError(unavailable)) };
+      }
+      const value = yield* write();
       return { result: yield* encodeMailbox(value).pipe(Effect.mapError(unavailable)) };
     }),
   ),

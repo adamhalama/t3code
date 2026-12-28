@@ -26,6 +26,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -238,18 +239,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
       yield* service.updateSettings({ hiddenThreadTags: ["Private"] });
       assert.deepEqual((yield* service.getSettings).settledCaptains, summary);
+      // A locked mailbox alone must hide cached titles without dropping handoff counts.
+      {
+        using busy = new NodeSqlite.DatabaseSync(policy.database);
+        busy.exec("BEGIN IMMEDIATE");
+        yield* service.refreshCaptainWork!;
+        assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
+      }
+      yield* service.refreshCaptainWork!;
+      assert.deepEqual((yield* service.getSettings).settledCaptains, summary);
       // A failed refresh must never leave the old clickable title on an off-page planner.
       for (const change of ["hidden", "deleted"]) {
-        {
-          using busy = new NodeSqlite.DatabaseSync(policy.database);
-          busy.exec("BEGIN IMMEDIATE");
-          if (change === "hidden")
-            yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.tags',json_array('Private')) WHERE thread_id='thread-0'`;
-          else
-            yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='2026' WHERE thread_id='thread-0'`;
-          yield* service.refreshCaptainWork!;
-          assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
-        }
+        if (change === "hidden")
+          yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.tags',json_array('Private')) WHERE thread_id='thread-0'`;
+        else
+          yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='2026' WHERE thread_id='thread-0'`;
+        // Queue a settings save ahead of the failed refresh's publication.
+        const [save, refresh] = yield* service.withSettingsSnapshot((current) =>
+          Effect.gen(function* () {
+            const save = yield* service
+              .updateSettings({
+                captainPilot: {
+                  ...current.captainPilot,
+                  reminders: !current.captainPilot.reminders,
+                },
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            using busy = new NodeSqlite.DatabaseSync(policy.database);
+            busy.exec("BEGIN IMMEDIATE");
+            const refresh = yield* service.refreshCaptainWork!.pipe(
+              Effect.forkChild({ startImmediately: true }),
+            );
+            return [save, refresh] as const;
+          }),
+        );
+        const savedPilot = (yield* Fiber.join(save)).captainPilot;
+        yield* Fiber.join(refresh);
+        assert.equal(savedPilot.reminders, change === "hidden");
+        assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
         yield* service.refreshCaptainWork!;
         assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at=NULL, payload_json=json_set(payload_json,'$.tags',json_array('private')) WHERE thread_id='thread-0'`;

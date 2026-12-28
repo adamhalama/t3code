@@ -2036,7 +2036,7 @@ const make = Effect.gen(function* () {
               ? Effect.interrupt
               : Effect.logWarning(
                   "Could not verify planner visibility. Hiding cached titles.",
-                ).pipe(Effect.as(settledCaptains.map((row) => ({ ...row, title: "" })))),
+                ).pipe(Effect.as(null)),
           ),
         )
       : [];
@@ -2044,8 +2044,13 @@ const make = Effect.gen(function* () {
     yield* writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* getMaterializedSettings;
-        if (!Equal.equals(current.captainPilot, pilot)) return;
-        settledCaptains = next;
+        // A concurrent save invalidates the snapshot, never the need to redact.
+        const visible =
+          next !== null && Equal.equals(current.captainPilot, pilot)
+            ? next
+            : settledCaptains.map((row) => ({ ...row, title: "" }));
+        if (Equal.equals(visible, settledCaptains)) return;
+        settledCaptains = visible;
         published = undefined;
         yield* emitChange(current);
       }),

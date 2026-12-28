@@ -198,6 +198,7 @@ const make = Effect.gen(function* () {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
     }
     let expectedLinkedAt: string | undefined;
+    let refused: (() => void) | undefined;
     // Only the authenticated top-level thread can enroll. A forwarded tool argument
     // never chooses a different captain. Save intent before sending, even if the reply is lost.
     if (toolName === "t3_thread_launch" || toolName === "t3_thread_tag") {
@@ -269,7 +270,7 @@ const make = Effect.gen(function* () {
               : yield* scopedRequestId(scope.requestNamespace, yield* random.uuidV4());
           const policy = Captain.live(enrolled.pilot, scope.captainDatabase);
           if (!policy || policy.env !== scope.environmentId) return yield* deny;
-          yield* Effect.try({
+          refused = yield* Effect.try({
             try: () =>
               Captain.reserveLinkedLaunch(policy, environmentId, ticket, caller.id, pairedAt),
             catch: () => deny,
@@ -307,16 +308,33 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    return yield* peers.call({
-      environmentId,
-      tool: toolName,
-      expectedLinkedAt,
-      questionCursor,
-      arguments: args,
-      limits,
-      ...(sender === undefined ? {} : { sender }),
-      success: success as Schema.Decoder<A>,
-    });
+    return yield* peers
+      .call({
+        environmentId,
+        tool: toolName,
+        expectedLinkedAt,
+        questionCursor,
+        arguments: args,
+        limits,
+        ...(sender === undefined ? {} : { sender }),
+        success: success as Schema.Decoder<A>,
+      })
+      .pipe(
+        // fork: an unknown outcome still owes a worker, even after a refused retry.
+        Effect.tapError((error) =>
+          refused &&
+          // oxlint-disable-next-line effecttsgo/instance-of-schema -- Schema.is also accepts lost replies with the same wire schema. Only the local subclass proves non-delivery.
+          (error instanceof PeerMcpClient.PeerCallNotSent ||
+            error.code === "invalid_request" ||
+            error.code === "capability_denied" ||
+            error.code === "model_unavailable" ||
+            error.code === "runtime_mode_escalation_denied" ||
+            error.code === "interaction_mode_escalation_denied" ||
+            error.code === "target_required")
+            ? Effect.try({ try: refused, catch: unavailable }).pipe(Effect.ignore({ log: true }))
+            : Effect.void,
+        ),
+      );
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>

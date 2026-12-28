@@ -1,3 +1,5 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { PILOT_OFF, type CaptainPilot } from "@t3tools/contracts/threadTags";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -119,6 +121,7 @@ const client = McpSchema.McpServerClient.of({
 });
 
 interface CoreSupportOptions {
+  readonly captainPilot?: CaptainPilot;
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly prefix?: string;
   readonly seedThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -159,6 +162,7 @@ const layerCoreSupport = (options: CoreSupportOptions = {}) => {
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
+    ...(options.captainPilot ? { settings: { captainPilot: options.captainPilot } } : {}),
     environmentDescriptor: {
       environmentId,
       label: "Test",
@@ -215,6 +219,160 @@ const layerOrchestratorServer = (options: CoreSupportOptions = {}) =>
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerCoreSupport(options)),
   );
+
+// fork: exercise both tool discovery and mailbox authorization.
+it.effect(
+  "a local unregistered thread can find and leave a note for the right planner only",
+  () => {
+    let change: "settle" | "replace-run" | undefined;
+    let locked = false;
+    const sender = McpToolAccessTestkit.liveThreadShell(threadId);
+    const primary = {
+      ...McpToolAccessTestkit.liveThreadShell(fullAccessThreadId),
+      title: "Planner",
+    };
+    const old = { ...primary, id: ThreadId.make("old"), settledAt: primary.createdAt };
+    const second = { ...primary, id: ThreadId.make("second") };
+    const shells = [sender, primary, second, old].map((shell, i) => ({
+      ...shell,
+      activeRunId: RunId.make("active-" + i),
+      lineage: { ...shell.lineage, rootThreadId: shell.id },
+    }));
+    const captainPilot = {
+      ...PILOT_OFF,
+      mode: "active" as const,
+      mailbox: true,
+      roster: [primary, second, old].map((t, i) => ({
+        name: ["current", "other", "old"][i]!,
+        captain: t.id,
+        project: t.projectId,
+      })),
+    };
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-note-" });
+      yield* fs.writeFileString(dir + "/environment-id", environmentId);
+      const call = (
+        args: Record<string, unknown>,
+        id = threadId,
+        subagent = false,
+        config = captainPilot,
+      ) =>
+        server.callTool({ name: "t3_captain_mail", arguments: args }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            thread: { ...scope.thread!, threadId: id, subagent },
+            captainConfig: config,
+            captainDatabase: dir + "/mail.sqlite",
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      const read = (result: McpSchema.CallToolResult) => {
+        expect(result.isError).not.toBe(true);
+        return JSON.parse((result.structuredContent as { result: string }).result);
+      };
+      const directory = read(yield* call({ action: "directory" }));
+      expect(directory.noteRecipients).toHaveLength(2);
+      const registered = read(yield* call({ action: "directory" }, primary.id));
+      expect(registered.captains).toEqual(["current", "other"]);
+      expect(registered.topics.map((row: { name: string }) => row.name)).not.toContain("old");
+      expect(registered.noteRecipients).toEqual(
+        directory.noteRecipients.filter((r: { lead: string }) => r.lead === "other"),
+      );
+      expect(directory).toEqual({
+        noteRecipients: expect.arrayContaining(
+          [primary, second].map((t, i) => ({
+            title: t.title,
+            threadId: t.id,
+            projectId: t.projectId,
+            lead: captainPilot.roster[i]!.name,
+          })),
+        ),
+      });
+      const note = {
+        action: "note",
+        lead: "other",
+        request: "audit-1",
+        text: "Check the unassigned tasks.",
+      };
+      for (const action of [
+        "pull",
+        "ask",
+        "ack",
+        "history",
+        "handoff",
+        "publish",
+        "inspect",
+        "answer",
+      ])
+        expect(declaredFailure(yield* call({ ...note, action }))).toMatchObject({
+          code: "capability_denied",
+        });
+      expect(yield* Effect.flip(call(note, threadId, true))).toMatchObject({ code: -32602 });
+      expect((yield* call({ ...note, lead: "old" })).isError).toBe(true);
+      expect((yield* call(note, threadId, false, { ...captainPilot, sidebar: true })).isError).toBe(
+        true,
+      );
+      for (change of ["settle", "replace-run"] as const) {
+        expect(declaredFailure(yield* call(note))).toMatchObject({ code: "capability_denied" });
+      }
+      change = undefined;
+      expect(read(yield* call(note))).toEqual({ recorded: true, id: "note/1" });
+      expect(read(yield* call({ action: "pull" }, primary.id))).toEqual([]);
+      expect(read(yield* call({ action: "pull" }, second.id))).toMatchObject([
+        {
+          claim: 1,
+          card: { kind: "note", threadId, environmentId, text: note.text, request: "note:1" },
+        },
+      ]);
+      expect(read(yield* call({ action: "ack", request: "note:1", claim: 1 }, second.id))).toEqual({
+        recorded: true,
+      });
+      expect(read(yield* call({ action: "pull" }, second.id))).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          NodeServices.layer,
+          layerThreadServer({
+            captainPilot,
+            seedThreads: shells,
+            wrapThreads: (real) => ({
+              // The recipient settles or the caller changes runs while delivery waits.
+              withThreadLock: (id, effect) =>
+                real.withThreadLock(
+                  id,
+                  id !== second.id
+                    ? effect
+                    : Effect.sync(() => {
+                        locked = true;
+                      }).pipe(
+                        Effect.andThen(effect),
+                        Effect.ensuring(
+                          Effect.sync(() => {
+                            locked = false;
+                          }),
+                        ),
+                      ),
+                ),
+              getThreadShell: (id) =>
+                real.getThreadShell(id).pipe(
+                  Effect.map((shell) => {
+                    if (!locked || !shell) return shell;
+                    if (change === "settle" && id === second.id)
+                      return { ...shell, settledAt: shell.createdAt };
+                    if (change === "replace-run" && id === threadId)
+                      return { ...shell, activeRunId: RunId.make("next") };
+                    return shell;
+                  }),
+                ),
+            }),
+          }),
+        ),
+      ),
+    );
+  },
+);
 
 it.effect("checks capability through the production registration", () =>
   Effect.gen(function* () {

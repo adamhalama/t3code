@@ -1,4 +1,9 @@
 {
+  "ddbe8cddaa4d1b8a": ["Arbetare ", ["count"]],
+  "4893e74e12a1b947": ["Länkade arbetare ", ["count"]],
+  "95dd68aba3963cc3": ["Väntande meddelanden ", ["count"]],
+  "dcb82ca5b1ee668c": ["Öppna förfrågningar ", ["count"]],
+  "3d1c38518a3164c0": ["Avslutad planerare · ", ["title"]],
   "95a9be30ce99ad34": "Flytta mina aktiva trådar till Arbetar",
   "7cd5703aefdb94f3": "Flytta aktiva planerare till Arbetar",
   "50b334d6f70f8d11": "Originalljud",

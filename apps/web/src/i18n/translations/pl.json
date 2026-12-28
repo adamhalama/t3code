@@ -1,4 +1,12 @@
 {
+  "ddbe8cddaa4d1b8a": ["Wykonawcy ", ["count"]],
+  "4893e74e12a1b947": ["Połączeni wykonawcy ", ["count"]],
+  "95dd68aba3963cc3": ["Oczekujące wiadomości ", ["count"]],
+  "dcb82ca5b1ee668c": ["Otwarte prośby ", ["count"]],
+  "3d1c38518a3164c0": ["Zamknięty planista · ", ["title"]],
+  "8e4718c779c60cce": "Zamknięto",
+  "365ebec7515207e4": "Przekaż pracę lub otwórz ponownie planistę, aby ją dokończyć.",
+  "d61dc74d2f106aad": "Zarejestruj planistę, gdy pierwsza wiadomość zaczyna się od $planner lub /planner albo gdy uruchamia wykonawcę. Wyłączenie zachowa bieżące przypisania.",
   "95a9be30ce99ad34": "Przenieś moje aktywne wątki do sekcji roboczej",
   "a8ed904ca46aca3f": "Twoje wątki",
   "82d5afc9f39752f8": "Twoje wątki pozostają widoczne do chwili, gdy je zamkniesz. Włącz, aby przenosić je do sekcji roboczej tylko podczas pracy.",

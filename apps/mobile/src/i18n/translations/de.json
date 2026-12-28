@@ -1,4 +1,9 @@
 {
+  "ddbe8cddaa4d1b8a": ["Mitarbeiter ", ["count"]],
+  "4893e74e12a1b947": ["Verknüpfte Mitarbeiter ", ["count"]],
+  "95dd68aba3963cc3": ["Offene Nachrichten ", ["count"]],
+  "dcb82ca5b1ee668c": ["Offene Anfragen ", ["count"]],
+  "3d1c38518a3164c0": ["Abgeschlossener Planer · ", ["title"]],
   "95a9be30ce99ad34": "Meine laufenden Threads in „In Arbeit“ verschieben",
   "7cd5703aefdb94f3": "Laufende Planer in „In Arbeit“ verschieben",
   "50b334d6f70f8d11": "Originalaudio",

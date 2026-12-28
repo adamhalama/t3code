@@ -557,6 +557,13 @@ export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFie
 export type OrchestratorMcpThreadListRow = typeof OrchestratorMcpThreadListRow.Type;
 
 // fork: only the originating authenticated link can pull these receipts.
+export const LinkedCaptainWorker = Schema.Struct({
+  closed: Schema.Literals([0, 1]),
+  ticket: OrchestratorMcpClientRequestId,
+  worker: ThreadId,
+  captain: ThreadId,
+});
+export type LinkedCaptainWorker = typeof LinkedCaptainWorker.Type;
 export const LinkedCaptainResult = Schema.Struct({
   ticket: OrchestratorMcpClientRequestId,
   worker: ThreadId,
@@ -567,6 +574,9 @@ export const LinkedCaptainResult = Schema.Struct({
 export type LinkedCaptainResult = typeof LinkedCaptainResult.Type;
 
 export const OrchestratorMcpThreadListResult = Schema.Struct({
+  captainWorkers: Schema.optionalKey(
+    Schema.Array(LinkedCaptainWorker).check(Schema.isMaxLength(100)),
+  ),
   captainResults: Schema.optionalKey(
     Schema.Array(LinkedCaptainResult).check(Schema.isMaxLength(100)),
   ),

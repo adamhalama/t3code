@@ -1,4 +1,9 @@
 {
+  "ddbe8cddaa4d1b8a": ["Workers ", ["count"]],
+  "4893e74e12a1b947": ["Linked workers ", ["count"]],
+  "95dd68aba3963cc3": ["Pending mail ", ["count"]],
+  "dcb82ca5b1ee668c": ["Open requests ", ["count"]],
+  "3d1c38518a3164c0": ["Settled planner · ", ["title"]],
   "95a9be30ce99ad34": "Move my running threads to Working",
   "7cd5703aefdb94f3": "Move running planners to Working",
   "50b334d6f70f8d11": "Raw audio",

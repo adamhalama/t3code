@@ -165,14 +165,16 @@ const NON_REPOSITORY_FATAL =
 /** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
+  linkedLaunch: boolean,
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
   GitVcsDriver.GitVcsDriver
 > {
   const git = yield* GitVcsDriver.GitVcsDriver;
+  // fork: like an invalid base ref, this rejects a linked launch before creating a worker.
   const unreadable = new OrchestratorMcpFailure({
-    code: "orchestration_error",
+    code: linkedLaunch ? "invalid_request" : "orchestration_error",
     message:
       "Could not read the project's current branch for the new worktree. No thread was created. Retry, or pass workspaceStrategy.",
   });
@@ -573,7 +575,10 @@ const launchesThread = McpToolAccess.startsThreads(
           if (remoteDefault !== null) {
             baseRef = remoteDefault;
           } else {
-            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+            const fallback = yield* defaultWorktreeStrategy(
+              project.workspaceRoot,
+              linkedCaptain !== undefined,
+            );
             baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
           }
           workspaceStrategy = {
@@ -674,7 +679,7 @@ const launchesThread = McpToolAccess.startsThreads(
         projectSettings !== undefined &&
         (projectSettings.defaultThreadEnvMode ??
           (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
-          ? yield* defaultWorktreeStrategy(project.workspaceRoot)
+          ? yield* defaultWorktreeStrategy(project.workspaceRoot, linkedCaptain !== undefined)
           : workspaceStrategy;
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.

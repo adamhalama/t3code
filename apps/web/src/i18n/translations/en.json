@@ -1,4 +1,12 @@
 {
+  "ddbe8cddaa4d1b8a": ["Workers ", ["count"]],
+  "4893e74e12a1b947": ["Linked workers ", ["count"]],
+  "95dd68aba3963cc3": ["Pending mail ", ["count"]],
+  "dcb82ca5b1ee668c": ["Open requests ", ["count"]],
+  "3d1c38518a3164c0": ["Settled planner · ", ["title"]],
+  "8e4718c779c60cce": "Settled",
+  "365ebec7515207e4": "Hand off or reopen the planner to finish this work.",
+  "d61dc74d2f106aad": "Register a planner on its first $planner or /planner message or when it launches a worker. Existing ownership stays in place when turned off.",
   "95a9be30ce99ad34": "Move my running threads to Working",
   "a8ed904ca46aca3f": "Your threads",
   "82d5afc9f39752f8": "Keep conversations you start visible until you settle them. Turn this on to move them to Working only during a run.",

@@ -1,3 +1,6 @@
+// fork: render the same server-backed warnings above the ordinary thread list.
+import { plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -101,6 +104,7 @@ import {
   type ListItem,
   type ListRenderers,
   type ViewRef,
+  Text,
   View,
 } from "nitro-ui-renderer";
 
@@ -218,6 +222,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // Card and slim rows are different view trees; separate cell types let UIKit reuse a cell that
 // already holds the right one, so React updates it instead of rebuilding it mid-scroll.
 type Rows = {
+  planner: ReturnType<typeof plannerWarnings>[number];
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
@@ -272,7 +277,27 @@ const SHELF_PREFERENCE = {
   settled: "threadListSettledShelfExpanded",
 } as const;
 
+function PlannerWarning({ row }: { row: Rows["planner"] }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={() =>
+        openAppLink({ kind: "thread", environmentId: row.environmentId, threadId: row.threadId })
+      }
+      layout={{ paddingHorizontal: 20, paddingVertical: 8, minHeight: 44 }}
+    >
+      <Text fontSize={14} color={theme.warningForeground} numberOfLines={1}>
+        {row.title}
+      </Text>
+      <Text fontSize={13} color={theme.warningForeground} numberOfLines={0}>
+        {row.detail}
+      </Text>
+    </Pressable>
+  );
+}
+
 const chatRenderers: ListRenderers<Rows> = {
+  planner: ({ item }) => <PlannerWarning row={item.data} />,
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
@@ -364,6 +389,7 @@ function measureChatRows(
   }
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
+    planner: measured("planner"),
     chips: measured("chips"),
     group: measured("group"),
     thread: measured("thread"),
@@ -398,6 +424,7 @@ function threadRowCellType(
 }
 
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
+  planner: (a, b) => a.data.title === b.data.title && a.data.detail === b.data.detail,
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
   group: (left, right) =>
@@ -1477,7 +1504,13 @@ function ChatsContent() {
     [rows, renderers, horizontalInsets.left, horizontalInsets.right, listBottomPadding],
   );
 
+  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const warnings = useMemo(
+    () => (searching ? [] : plannerWarnings(serverConfigs, m, olderSettledScopes, hidden)),
+    [searching, serverConfigs, m, olderSettledScopes, hidden],
+  );
   const hasAnyThreads =
+    warnings.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
     layout.settledCount > 0 ||
@@ -1513,7 +1546,11 @@ function ChatsContent() {
             },
           ]
         : [];
-    const listRows: ListItem<Rows>[] = [];
+    const listRows: ListItem<Rows>[] = warnings.map((row) => ({
+      type: "planner",
+      key: "planner:" + row.key,
+      data: row,
+    }));
     let includesThread = false;
     for (const entry of items) {
       if (entry.type === "list-thread") {
@@ -1674,6 +1711,7 @@ function ChatsContent() {
   }, [
     focused,
     hasAnyThreads,
+    warnings,
     environmentCount,
     rowChipsKey,
     rowChips,

@@ -5,8 +5,8 @@ import {
 } from "../../hooks/useMoveRunningPlannersToWorking";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useState } from "react";
-import { useAtomValue } from "@effect/atom-react";
-import { T, useGT, Var } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   captainBinding,
   handOffCaptain,
@@ -16,12 +16,13 @@ import {
   type CaptainPilot,
 } from "@t3tools/contracts/threadTags";
 import {
+  captainWorkLabel,
+  settledPlannerTitle,
   captainPlacement,
   MISSING_VIEW,
   QUIET_VIEW,
 } from "@t3tools/client-runtime/state/captainPlacement";
-import { environmentThreadShells } from "~/state/threads";
-import { useProjects } from "~/state/entities";
+import { useHiddenThreadKeys, useProjects, useVisibleThreadShells } from "~/state/entities";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -50,16 +51,20 @@ export function CaptainSettings() {
   );
 }
 
-function CaptainControls({ environment }: { environment: string }) {
+function CaptainControls({ environment }: { environment: EnvironmentId }) {
   const gt = useGT();
   const p = useScopedSettings((s) => s.captainPilot) ?? PILOT_OFF;
+  const m = useMessages();
+  const settled = useScopedSettings((s) => s.settledCaptains);
+  const summaries = new Map(settled?.map((row) => [row.captain, row]));
   const update = useUpdateScopedSettings();
   const set = (change: Partial<CaptainPilot>) => update({ captainPilot: { ...p, ...change } });
   const [handoff, chooseHandoff] = useState<{ from: string; to: string }>();
   const [name, setName] = useState("");
   const [id, select] = useState("");
   const projects = useProjects().filter((t) => t.environmentId === environment);
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom).filter(
+  const hidden = useHiddenThreadKeys();
+  const threads = useVisibleThreadShells().filter(
     (t) =>
       t.environmentId === environment &&
       !t.archivedAt &&
@@ -77,8 +82,7 @@ function CaptainControls({ environment }: { environment: string }) {
   const picked = options.find((t) => t.id === id);
   const valid =
     /^[a-z0-9][a-z0-9_-]{0,47}$/.test(name) &&
-    !p.roster.some((c) => c.name === name) &&
-    p.roster.length < 100;
+    !p.roster.some((c) => c.name === name || c.predecessors?.some((prior) => prior.name === name));
   const [moveRunningPersonalToWorking] = useMoveRunningPersonalToWorking();
   const [moveRunningPlannersToWorking] = useMoveRunningPlannersToWorking();
   const workingShelfEnabled = useClientSettings(
@@ -141,7 +145,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "automatic",
       gt`Automatic captains`,
-      gt`Register a local planner when it launches a worker with a task. Workers report by mailbox across projects on this machine. Turning this off stops new registrations and keeps existing ownership.`,
+      gt`Register a planner on its first $planner or /planner message or when it launches a worker. Existing ownership stays in place when turned off.`,
     ],
     [
       "explicitReview",
@@ -204,11 +208,18 @@ function CaptainControls({ environment }: { environment: string }) {
       >
         <div className="mt-2 flex flex-col gap-2 text-sm">
           {p.roster.map((c) => {
+            const summary = active && p.mailbox ? summaries.get(c.captain) : undefined;
+            const warning = summary && captainWorkLabel(summary, m);
+            if (summary && !warning) return null;
+            const title = summary
+              ? settledPlannerTitle(summary, environment, hidden)
+              : threads.find((t) => t.id === c.captain)?.title;
             const choices = active
               ? p.roster.filter(
                   (r) =>
                     r.project === c.project &&
                     r !== c &&
+                    !summaries.has(r.captain) &&
                     threads.some(
                       (t) =>
                         t.id === r.captain &&
@@ -230,21 +241,25 @@ function CaptainControls({ environment }: { environment: string }) {
               <div key={c.captain} className="flex flex-wrap items-center gap-3">
                 <strong>{c.name}</strong>
                 {c.predecessors?.length ? (
-                  <span className="text-muted-foreground">
+                  <span className="max-h-20 max-w-full overflow-y-auto wrap-anywhere text-muted-foreground">
                     <T>
                       Inherits <Var>{c.predecessors.map((old) => old.name).join(", ")}</Var>
                     </T>
                   </span>
                 ) : null}
                 {c.automatic && <span>{gt`Automatic`}</span>}
-                <span className="truncate">
-                  {threads.find((t) => t.id === c.captain)?.title ?? gt`Unavailable`}
-                </span>
+                <span className="truncate">{title || gt`Unavailable`}</span>
+                {warning && (
+                  <span className="basis-full text-warning-foreground">
+                    {gt`Settled`} · {warning}.{" "}
+                    {title && gt`Hand off or reopen the planner to finish this work.`}
+                  </span>
+                )}
                 {choices.length > 0 && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
                     <select
                       aria-label={gt`Successor for ${c.name}`}
-                      className="rounded border bg-background px-1 text-xs"
+                      className="max-w-full rounded border bg-background px-1 text-xs"
                       value={selected?.captain ?? ""}
                       onChange={(event) =>
                         chooseHandoff({ from: c.captain, to: event.target.value })
@@ -273,7 +288,7 @@ function CaptainControls({ environment }: { environment: string }) {
                   variant="outline"
                   size="sm"
                   className="ms-auto"
-                  disabled={active}
+                  disabled={active || !!c.predecessors?.length}
                   onClick={() => set({ roster: p.roster.filter((r) => r !== c) })}
                 >{gt`Remove`}</Button>
               </div>

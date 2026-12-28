@@ -1,4 +1,7 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { threadKey } from "./entities.ts";
+import { plannerWarnings } from "./captainPlacement.ts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -16,6 +19,7 @@ import {
   DEFAULT_THREAD_SWIPES,
   getThreadListOrderedSection,
   partitionThreadList,
+  resolveOlderSettledScopes,
   resolveThreadGroupHeadingAction,
   resolveThreadSwipeButtons,
   threadGroupHeadingsEqual,
@@ -85,6 +89,75 @@ it("swaps Snooze into full swipe without promoting the second button when snooze
 });
 
 describe("planner visibility", () => {
+  const environment = EnvironmentId.make("home");
+  const planner = { name: "plan", captain: "one", project: "project" };
+  const row = { captain: "one", title: "Plan", workers: 1, linked: 0, mail: 1, requests: 0 };
+  const config = (
+    summary: typeof row & { projectId?: ProjectId },
+    roster = [planner],
+    mode: "active" | "off" | "observe" = "active",
+  ) => ({
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      captainPilot: { ...DEFAULT_SERVER_SETTINGS.captainPilot, mode, mailbox: true, roster },
+      settledCaptains: [summary],
+    },
+  });
+  it("shows outstanding settled planners without a loaded shell and drops stale handoffs", () => {
+    const warnings = (
+      summary = row,
+      roster = [planner],
+      mode: "active" | "off" | "observe" = "active",
+    ) =>
+      plannerWarnings(
+        new Map([[environment, config(summary, roster, mode)]]),
+        mSource,
+        [{ environmentId: environment, projectIds: null }],
+        new Set(),
+      );
+    expect(warnings()).toMatchObject([
+      {
+        environmentId: environment,
+        threadId: "one",
+        title: "Settled planner · Plan",
+        detail: "Workers 1 · Pending mail 1",
+      },
+    ]);
+    expect(warnings({ ...row, workers: 0 })[0]?.detail).toBe("Pending mail 1");
+    expect(warnings({ ...row, mail: 0 })[0]?.detail).toBe("Workers 1");
+    expect(warnings({ ...row, mail: 0, workers: 0 })).toEqual([]);
+    expect(warnings({ ...row, title: "" })).toEqual([]);
+    expect(warnings(row, [])).toEqual([]);
+    expect(warnings(row, [planner], "off")).toEqual([]);
+    expect(warnings(row, [planner], "observe")).toEqual([]);
+  });
+  it("limits settled warnings to visible planners in the selected project group", () => {
+    const peer = EnvironmentId.make("peer");
+    const configs = new Map([
+      [environment, config({ ...row, projectId: ProjectId.make("a") })],
+      [peer, config({ ...row, projectId: ProjectId.make("b") })],
+    ]);
+    const environmentIds = [environment, peer];
+    const group = resolveOlderSettledScopes({
+      environmentIds,
+      projectRefs: [
+        { environmentId: environment, projectId: ProjectId.make("a") },
+        { environmentId: peer, projectId: ProjectId.make("b") },
+      ],
+    });
+    const hidden = new Set([
+      threadKey({ environmentId: environment, threadId: ThreadId.make("one") }),
+    ]);
+    expect(plannerWarnings(configs, mSource, group, hidden).map((w) => w.environmentId)).toEqual([
+      peer,
+    ]);
+    expect(plannerWarnings(configs, mSource, group, new Set())).toHaveLength(2);
+    const other = resolveOlderSettledScopes({
+      environmentIds,
+      scopedProjectKeys: new Set(["home:b"]),
+    });
+    expect(plannerWarnings(configs, mSource, other, new Set())).toEqual([]);
+  });
   const running = { ...pinned!, isCaptain: true, captainView: "build" };
   const finished = { ...working!, isCaptain: true, captainView: "review" };
   const idle = {

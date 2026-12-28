@@ -3,6 +3,8 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import type { SettledCaptain } from "@t3tools/contracts/threadTags";
 import { msg, type M } from "gt-i18n";
 import { captainRoster } from "@t3tools/contracts/threadTags";
+import { threadKey } from "./entities.ts";
+import type { OlderSettledScope } from "./olderSettledThreads.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 
 // This display label cannot collide with a lowercase captain handle. It grants no permissions.
@@ -121,24 +123,41 @@ export function captainWorkLabel(row: SettledCaptain, resolve: M) {
     .join(" · ");
 }
 
+export function settledPlannerTitle(
+  row: SettledCaptain,
+  environmentId: EnvironmentId,
+  hiddenKeys: ReadonlySet<string>,
+) {
+  const key = threadKey({ environmentId, threadId: ThreadId.make(row.captain) });
+  return hiddenKeys.has(key) ? "" : row.title;
+}
+
 export function plannerWarnings(
   configs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "settings">>,
   resolve: M,
+  scopes: readonly OlderSettledScope[],
+  hiddenKeys: ReadonlySet<string>,
 ) {
-  return [...configs].flatMap(([environmentId, { settings }]) => {
+  return scopes.flatMap(({ environmentId, projectIds }) => {
+    const settings = configs.get(environmentId)?.settings;
+    if (!settings?.settledCaptains?.length) return [];
     const pilot = settings.captainPilot;
     if (pilot?.mode !== "active" || !pilot.mailbox) return [];
-    if (!settings.settledCaptains?.length) return [];
-    const registered = new Set(pilot.roster.map((r) => r.captain));
+    const registered = new Map(pilot.roster.map((r) => [r.captain, r.project]));
     return settings.settledCaptains.flatMap((row) => {
+      const project = registered.get(row.captain);
+      if (!project || (projectIds && !projectIds.some((id) => id === (row.projectId ?? project))))
+        return [];
+      const title = settledPlannerTitle(row, environmentId, hiddenKeys);
+      if (!title) return [];
       const detail = captainWorkLabel(row, resolve);
-      if (!detail || !registered.has(row.captain)) return [];
+      if (!detail) return [];
       return [
         {
           environmentId,
           threadId: ThreadId.make(row.captain),
           key: JSON.stringify([environmentId, row.captain]),
-          title: resolve(msg`Settled planner · ${{ title: row.title }}`),
+          title: resolve(msg`Settled planner · ${{ title }}`),
           detail,
         },
       ];

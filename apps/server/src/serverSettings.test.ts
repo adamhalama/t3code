@@ -204,7 +204,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       yield* Effect.flip(add);
       yield* sql`INSERT INTO orchestration_v2_projection_threads
         (thread_id,project_id,title,default_provider,provider_instance_id,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
-        VALUES ('thread-0','project','Old','codex','codex','auto','default','2026','2026','{"title":"Old","settledAt":"2026"}'),
+        VALUES ('thread-0','project','Old','codex','codex','auto','default','2026','2026','{"title":"Old","settledAt":"2026","tags":["private"]}'),
                ('worker','elsewhere','Work','codex','codex','auto','default','2026','2026','{"captainId":"thread-0","tags":["captain:return"]}')`;
       const added = yield* add;
       assert.equal(added?.pilot.roster.length, 101);
@@ -222,8 +222,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         diffServerSettingsWire(DEFAULT_SERVER_SETTINGS, broadcast),
       ).settledCaptains;
       assert.deepEqual(summary, [
-        { captain: "thread-0", title: "Old", workers: 1, mail: 1, linked: 0, requests: 0 },
+        {
+          captain: "thread-0",
+          projectId: "project",
+          title: "Old",
+          workers: 1,
+          mail: 1,
+          linked: 0,
+          requests: 0,
+        },
       ]);
+      const unavailable = [{ ...summary![0]!, title: "" }];
+      yield* service.updateSettings({ hideTaggedThreads: true, hiddenThreadTags: [" private "] });
+      assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
+      yield* service.updateSettings({ hiddenThreadTags: ["Private"] });
+      assert.deepEqual((yield* service.getSettings).settledCaptains, summary);
+      // A surviving fork can keep the deleted planner's original title in the projection.
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='2026' WHERE thread_id='thread-0'`;
+      yield* service.refreshCaptainWork!;
+      assert.deepEqual((yield* service.getSettings).settledCaptains, unavailable);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at=NULL WHERE thread_id='thread-0'`;
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledAt','2026') WHERE thread_id='worker'`;
       yield* service.refreshCaptainWork!;
       assert.deepEqual((yield* service.getSettings).settledCaptains, [

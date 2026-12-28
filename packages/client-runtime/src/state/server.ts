@@ -7,6 +7,7 @@ import {
   withI18nMessage,
 } from "../errors/translatable.ts";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { hiddenThreadTags } from "@t3tools/contracts/threadTags";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
@@ -1220,13 +1221,7 @@ export function createServerEnvironmentAtoms<R, E>(
     ),
   );
   const hiddenThreadTagsAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => {
-      const settings = get(settingsValueAtom(environmentId));
-      if (settings?.hideTaggedThreads !== true) return null;
-      // Tags are trimmed on write; trim hand-edited entries so " private" still matches.
-      const tags = settings.hiddenThreadTags.map((tag) => tag.trim()).filter((tag) => tag !== "");
-      return tags.length > 0 ? tags : null;
-    }).pipe(
+    Atom.make((get) => hiddenThreadTags(get(settingsValueAtom(environmentId)))).pipe(
       // Trimming makes a new array on every settings push; keep equal lists stable.
       Atom.withEquality(
         (a: ReadonlyArray<string> | null, b: ReadonlyArray<string> | null) =>

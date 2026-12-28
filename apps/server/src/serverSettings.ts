@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import {
   ACTIVE_CAPTAIN_LIMIT,
   CaptainSlug,
+  hiddenThreadTags,
   validActiveRosterChange,
 } from "@t3tools/contracts/threadTags";
 import * as Captain from "./orchestration-v2/CaptainPolicy.ts";
@@ -1238,13 +1239,27 @@ const make = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
   // fork: publish counts through the existing settings stream, outside the persisted snapshot.
-  let settledCaptains: ServerSettings["settledCaptains"];
-  const withCaptainWork = (settings: ServerSettings): ServerSettings =>
-    settings.captainPilot.mode === "active" &&
-    settings.captainPilot.mailbox &&
-    settledCaptains?.length
-      ? { ...settings, settledCaptains }
-      : settings;
+  let settledCaptains: Effect.Success<ReturnType<typeof readCaptainWork>> = [];
+  let published: { source: ServerSettings; value: ServerSettings } | undefined;
+  const withCaptainWork = (settings: ServerSettings): ServerSettings => {
+    if (published?.source === settings) return published.value;
+    if (
+      settings.captainPilot.mode !== "active" ||
+      !settings.captainPilot.mailbox ||
+      !settledCaptains.length
+    )
+      return settings;
+    // Apply the current filter even when it changed after the last mailbox refresh.
+    const hidden = hiddenThreadTags(settings);
+    const value = {
+      ...settings,
+      settledCaptains: settledCaptains.map(({ tags, ...row }) =>
+        hidden?.some((tag) => tags?.includes(tag)) ? { ...row, title: "" } : row,
+      ),
+    };
+    published = { source: settings, value };
+    return value;
+  };
   const emitChange = (settings: ServerSettings) =>
     PubSub.publish(changesPubSub, withCaptainWork(settings)).pipe(Effect.asVoid);
 
@@ -2008,16 +2023,17 @@ const make = Effect.gen(function* () {
     const policy = pilot.mailbox
       ? Captain.live(pilot, settingsPath + ".captains.sqlite")
       : undefined;
-    if (!policy && !settledCaptains?.length) return;
+    if (!policy && !settledCaptains.length) return;
     const next = policy
       ? yield* readCaptainWork(sql, policy, DateTime.toEpochMillis(yield* DateTime.now) / 1000)
       : [];
-    if (Equal.equals(next, settledCaptains ?? [])) return;
+    if (Equal.equals(next, settledCaptains)) return;
     yield* writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* getMaterializedSettings;
         if (!Equal.equals(current.captainPilot, pilot)) return;
         settledCaptains = next;
+        published = undefined;
         yield* emitChange(current);
       }),
     );

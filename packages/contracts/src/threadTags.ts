@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /** Tags match by exact spelling and case after trimming. */
 export const ThreadTag = TrimmedNonEmptyString.check(
@@ -16,6 +16,19 @@ export type ThreadTag = typeof ThreadTag.Type;
 export const StoredThreadTags = Schema.Array(Schema.String).pipe(
   Schema.catchDecoding(() => Effect.succeedSome([])),
 );
+
+// fork: off-page settled planners and loaded shells use the same environment filter.
+export function hiddenThreadTags(
+  settings: {
+    readonly hideTaggedThreads: boolean;
+    readonly hiddenThreadTags: readonly string[];
+  } | null,
+) {
+  if (!settings?.hideTaggedThreads) return null;
+  // Tags are trimmed on write; trim hand-edited entries so " private" still matches.
+  const tags = settings.hiddenThreadTags.map((tag) => tag.trim()).filter((tag) => tag !== "");
+  return tags.length > 0 ? tags : null;
+}
 
 // fork: these namespaces describe the captain roster. Other tags retain their original semantics.
 export const CaptainSlug = TrimmedNonEmptyString.check(
@@ -68,6 +81,8 @@ export function captainRoster(tags: readonly string[]) {
 export const ACTIVE_CAPTAIN_LIMIT = 100;
 export const SettledCaptain = Schema.Struct({
   captain: Schema.NonEmptyString,
+  projectId: Schema.optionalKey(ProjectId),
+  // An empty title keeps counts and handoff available without a link to a hidden or deleted thread.
   title: Schema.String,
   workers: Schema.Int,
   linked: Schema.Int,

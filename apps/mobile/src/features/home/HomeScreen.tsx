@@ -1,5 +1,6 @@
 // fork: outstanding planner work stays visible even when the settled shelf is collapsed.
 import { plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
+import { environmentThreadShells } from "../../state/threads";
 import { useServerConfigs } from "../../state/entities";
 import { AppText } from "../../components/ui/AppText";
 import {
@@ -559,6 +560,7 @@ export function HomeScreen(props: HomeScreenProps) {
     layout: threadListLayout,
     items: threadListItems,
     contentOnlyThreadKeys,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
@@ -637,12 +639,8 @@ export function HomeScreen(props: HomeScreenProps) {
   });
   const homeListItems = insertThreadListShelfSpacer(threadListItems);
   const configs = useServerConfigs();
-  const warnings = hasSearchQuery
-    ? []
-    : plannerWarnings(configs, m).filter(
-        (row) =>
-          props.selectedEnvironmentId === null || props.selectedEnvironmentId === row.environmentId,
-      );
+  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const warnings = hasSearchQuery ? [] : plannerWarnings(configs, m, olderSettledScopes, hidden);
   const hasAnyThreads =
     warnings.length > 0 ||
     props.threads.some((thread) => thread.archivedAt === null) ||

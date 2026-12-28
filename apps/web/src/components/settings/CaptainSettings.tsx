@@ -5,7 +5,7 @@ import {
 } from "../../hooks/useMoveRunningPlannersToWorking";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useState } from "react";
-import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   captainBinding,
@@ -17,12 +17,12 @@ import {
 } from "@t3tools/contracts/threadTags";
 import {
   captainWorkLabel,
+  settledPlannerTitle,
   captainPlacement,
   MISSING_VIEW,
   QUIET_VIEW,
 } from "@t3tools/client-runtime/state/captainPlacement";
-import { environmentThreadShells } from "~/state/threads";
-import { useProjects } from "~/state/entities";
+import { useHiddenThreadKeys, useProjects, useVisibleThreadShells } from "~/state/entities";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -51,7 +51,7 @@ export function CaptainSettings() {
   );
 }
 
-function CaptainControls({ environment }: { environment: string }) {
+function CaptainControls({ environment }: { environment: EnvironmentId }) {
   const gt = useGT();
   const p = useScopedSettings((s) => s.captainPilot) ?? PILOT_OFF;
   const m = useMessages();
@@ -63,7 +63,8 @@ function CaptainControls({ environment }: { environment: string }) {
   const [name, setName] = useState("");
   const [id, select] = useState("");
   const projects = useProjects().filter((t) => t.environmentId === environment);
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom).filter(
+  const hidden = useHiddenThreadKeys();
+  const threads = useVisibleThreadShells().filter(
     (t) =>
       t.environmentId === environment &&
       !t.archivedAt &&
@@ -210,6 +211,9 @@ function CaptainControls({ environment }: { environment: string }) {
             const summary = active && p.mailbox ? summaries.get(c.captain) : undefined;
             const warning = summary && captainWorkLabel(summary, m);
             if (summary && !warning) return null;
+            const title = summary
+              ? settledPlannerTitle(summary, environment, hidden)
+              : threads.find((t) => t.id === c.captain)?.title;
             const choices = active
               ? p.roster.filter(
                   (r) =>
@@ -244,15 +248,11 @@ function CaptainControls({ environment }: { environment: string }) {
                   </span>
                 ) : null}
                 {c.automatic && <span>{gt`Automatic`}</span>}
-                <span className="truncate">
-                  {summary?.title ??
-                    threads.find((t) => t.id === c.captain)?.title ??
-                    gt`Unavailable`}
-                </span>
+                <span className="truncate">{title || gt`Unavailable`}</span>
                 {warning && (
                   <span className="basis-full text-warning-foreground">
                     {gt`Settled`} · {warning}.{" "}
-                    {gt`Hand off or reopen the planner to finish this work.`}
+                    {title && gt`Hand off or reopen the planner to finish this work.`}
                   </span>
                 )}
                 {choices.length > 0 && (

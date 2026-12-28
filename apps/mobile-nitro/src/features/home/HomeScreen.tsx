@@ -1504,14 +1504,10 @@ function ChatsContent() {
     [rows, renderers, horizontalInsets.left, horizontalInsets.right, listBottomPadding],
   );
 
+  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const warnings = useMemo(
-    () =>
-      searching
-        ? []
-        : plannerWarnings(serverConfigs, m).filter(
-            (row) => environmentFilter === "all" || row.environmentId === environmentFilter,
-          ),
-    [searching, serverConfigs, m, environmentFilter],
+    () => (searching ? [] : plannerWarnings(serverConfigs, m, olderSettledScopes, hidden)),
+    [searching, serverConfigs, m, olderSettledScopes, hidden],
   );
   const hasAnyThreads =
     warnings.length > 0 ||

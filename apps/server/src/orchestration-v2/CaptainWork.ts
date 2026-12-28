@@ -1,16 +1,24 @@
-import type { CaptainPilot, SettledCaptain } from "@t3tools/contracts/threadTags";
+import {
+  StoredThreadTags,
+  type CaptainPilot,
+  type SettledCaptain,
+} from "@t3tools/contracts/threadTags";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { transaction, type Policy } from "./CaptainPolicy.ts";
 
-type Settled = Pick<SettledCaptain, "captain" | "title">;
+type Settled = Pick<SettledCaptain, "captain" | "title" | "projectId">;
+const decodeTags = Schema.decodeSync(Schema.fromJsonString(StoredThreadTags));
 type Workers = { captain: string; count: number };
 
 // Use the owning server's projection, including settled rows outside a client's loaded pages.
 export const settledPlanners = (sql: SqlClient.SqlClient, pilot: CaptainPilot) =>
-  sql<Settled>`
-    SELECT thread_id AS captain, json_extract(payload_json, '$.title') AS title
+  sql<Settled & { tags: string }>`
+    SELECT thread_id AS captain, project_id AS projectId,
+      CASE WHEN deleted_at IS NULL THEN title ELSE '' END AS title,
+      coalesce(payload_json -> '$.tags', '[]') AS tags
     FROM orchestration_v2_projection_threads
     WHERE thread_id IN (SELECT value FROM json_each(${JSON.stringify(pilot.roster.map((r) => r.captain))}))
       AND (json_extract(payload_json, '$.settledAt') IS NOT NULL
@@ -35,15 +43,20 @@ export const readCaptainWork = Effect.fn("Captain.readWork")(function* (
       AND json_extract(payload_json, '$.linkedCaptain') IS NULL
     GROUP BY captain
   `.pipe(NodeSqliteClient.readOnly);
-  return summarizeCaptainWork(policy, settled, workers, now);
+  return summarizeCaptainWork(
+    policy,
+    settled.map((row) => ({ ...row, tags: decodeTags(row.tags) })),
+    workers,
+    now,
+  );
 });
 
 export function summarizeCaptainWork(
   p: Policy,
-  settled: readonly Settled[],
+  settled: readonly (Settled & { tags?: readonly string[] })[],
   workers: readonly Workers[],
   now: number,
-): readonly SettledCaptain[] {
+) {
   const summaries = settled.map((row) => ({ ...row, workers: 0, linked: 0, mail: 0, requests: 0 }));
   const byThread = new Map(summaries.map((row) => [row.captain, row]));
   for (const binding of p.pilot.roster) {

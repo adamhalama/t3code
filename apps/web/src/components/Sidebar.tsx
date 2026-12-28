@@ -168,6 +168,7 @@ import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
+  useHiddenThreadKeys,
   useProjects,
   useServerConfigEnvironmentIds,
   useQuietThreadShells,
@@ -664,11 +665,12 @@ function useSidebarThreads(input: {
     : routeThreadOnly(managedThreads, routeRowThreadKey);
   const captainReasonByThreadKey = captainPartition.reasonByThreadKey;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+  const olderSettledScopes = resolveOlderSettledScopes({
+    environmentIds: [...serverConfigs.keys()],
+    scopedProjectKeys,
+  });
   const olderSettledShelf = useOlderSettledShelf({
-    scopes: resolveOlderSettledScopes({
-      environmentIds: [...serverConfigs.keys()],
-      scopedProjectKeys,
-    }),
+    scopes: olderSettledScopes,
     expanded: settledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
@@ -813,6 +815,7 @@ function useSidebarThreads(input: {
           ],
     settledVisibleCount,
     settledCount,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -1133,27 +1136,26 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 
 // fork: open the original thread without changing its settlement or ownership.
 function PlannerWarnings({
-  excluded,
+  scopes,
   open,
 }: {
-  excluded: ReadonlySet<EnvironmentId>;
+  scopes: ReturnType<typeof resolveOlderSettledScopes>;
   open: (ref: ScopedThreadRef) => void;
 }) {
   const m = useMessages();
   const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
-  return plannerWarnings(configs, m).map((row) =>
-    excluded.has(row.environmentId) ? null : (
-      <button
-        type="button"
-        className="flex w-full flex-col rounded-md px-2 py-1.5 text-start text-xs text-warning-foreground hover:bg-sidebar-row-hover"
-        key={row.key}
-        onClick={() => open(scopeThreadRef(row.environmentId, row.threadId))}
-      >
-        <span className="w-full truncate font-medium">{row.title}</span>
-        <span>{row.detail}</span>
-      </button>
-    ),
-  );
+  const hidden = useHiddenThreadKeys();
+  return plannerWarnings(configs, m, scopes, hidden).map((row) => (
+    <button
+      type="button"
+      className="flex w-full flex-col rounded-md px-2 py-1.5 text-start text-xs text-warning-foreground hover:bg-sidebar-row-hover"
+      key={row.key}
+      onClick={() => open(scopeThreadRef(row.environmentId, row.threadId))}
+    >
+      <span className="w-full truncate font-medium">{row.title}</span>
+      <span>{row.detail}</span>
+    </button>
+  ));
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
@@ -1641,6 +1643,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     searchableThreads,
     settledVisibleCount,
     settledCount,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -4098,7 +4101,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       >
         <SidebarGroup className="flex-1" role="presentation">
           {showThreadList && (
-            <PlannerWarnings excluded={excludedEnvironmentIds} open={navigateToThread} />
+            <PlannerWarnings scopes={olderSettledScopes} open={navigateToThread} />
           )}
           {showRecentSearches ? (
             <>

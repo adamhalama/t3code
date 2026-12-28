@@ -1280,11 +1280,18 @@ export const make = Effect.gen(function* () {
       case "thread.deleted":
         return retryHeldSettleScripts.pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.metadata-updated":
-        return retryHeldSettleScripts;
-      case "thread.tags-updated":
-        return event.payload.tags?.some(hasCaptainPrefix)
-          ? enqueueThread(event.threadId)
-          : Effect.void;
+      case "thread.tags-updated": {
+        const update =
+          event.type === "thread.metadata-updated"
+            ? retryHeldSettleScripts
+            : event.payload.tags?.some(hasCaptainPrefix)
+              ? enqueueThread(event.threadId)
+              : Effect.void;
+        // fork: a tag or project change can hide an off-page planner warning.
+        return event.payload.settledAt || event.payload.settledOverride === "settled"
+          ? update.pipe(Effect.andThen(settingsService.refreshCaptainWork ?? Effect.void))
+          : update;
+      }
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
       case "thread.issue-synced":

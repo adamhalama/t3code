@@ -100,11 +100,9 @@ else
         .all()
         .map((r) => [r.name, r.state, r.digest]),
     );
-    const inbox = db
-      .prepare("select 1 from sqlite_master where type='view' and name='captain_inbox'")
-      .get()
-      ? "captain_inbox"
-      : "authorized_mail";
+    const view = db.prepare("select 1 from sqlite_master where type='view' and name=?");
+    const inbox =
+      ["captain_inbox_v2", "captain_inbox"].find((name) => view.get(name)) ?? "authorized_mail";
     section(
       "Mail",
       db

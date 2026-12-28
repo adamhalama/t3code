@@ -6,7 +6,12 @@ import * as DateTime from "effect/DateTime";
 import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import * as Captain from "../../../orchestration-v2/CaptainPolicy.ts";
-import { mail } from "../../../orchestration-v2/CaptainMailbox.ts";
+import {
+  leaveNote,
+  localMailboxThread,
+  mail,
+  noteRecipient,
+} from "../../../orchestration-v2/CaptainMailbox.ts";
 import {
   type CommandId,
   type RuntimeRequestId,
@@ -395,16 +400,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_captain_mail: McpToolAccess.actsAsCaller((input) =>
+  t3_captain_mail: McpToolAccess.actsAsCaller((input, activeRunId) =>
     Effect.gen(function* () {
       const { scope, caller, threads } = yield* readCaller();
       const p = Captain.live(scope.captainConfig, scope.captainDatabase);
       if (
         !p?.pilot.mailbox ||
         !caller?.activeRunId ||
+        caller.activeRunId !== activeRunId ||
+        p.env !== scope.environmentId ||
+        scope.client ||
         scope.thread?.subagent ||
-        activeBinding(p.pilot, caller)?.captain !== caller.id
+        !localMailboxThread(caller)
       )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "An active local top-level thread and enabled mailbox are required.",
+        });
+      const registered = activeBinding(p.pilot, caller)?.captain === caller.id;
+      if (!registered && input.action !== "directory" && input.action !== "note")
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Active captain required.",
@@ -461,6 +475,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           ),
         };
       }
+      // fork: resolve only the registered shells, in one snapshot even on large rosters.
+      const noteRecipients =
+        input.action === "directory"
+          ? (yield* threads
+              .getShellSnapshot({
+                location: "active",
+                threadIds: p.pilot.roster.map((row) => ThreadId.make(row.captain)),
+              })
+              .pipe(Effect.mapError(unavailable))).threads.flatMap(
+              (thread) => noteRecipient(p, caller.id, thread) ?? [],
+            )
+          : [];
+      const target =
+        input.action === "note" ? p.pilot.roster.find((row) => row.name === input.lead) : undefined;
+      const recipient = target
+        ? yield* threads
+            .getThreadShell(ThreadId.make(target.captain))
+            .pipe(Effect.mapError(unavailable))
+        : null;
       const worker =
         input.action === "publish" && input.worker
           ? (yield* readThread(ThreadId.make(input.worker), ["runs"])).projection
@@ -475,14 +508,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 Equal.equals(current.captainPilot, p.pilot),
                 "Captain roster changed. Refresh and retry.",
               );
-              return mail(
-                p,
-                scope.environmentId,
-                caller,
-                input,
-                () => clock.currentTimeMillisUnsafe() / 1000,
-                worker,
-              );
+              const now = () => clock.currentTimeMillisUnsafe() / 1000;
+              if (input.action === "note")
+                return leaveNote(p, scope.environmentId, caller, recipient, input, now);
+              if (!registered) return { noteRecipients };
+              const result = mail(p, scope.environmentId, caller, input, now, worker);
+              return input.action === "directory" ? { ...result, noteRecipients } : result;
             },
             catch: (error) =>
               new OrchestratorMcpFailure({

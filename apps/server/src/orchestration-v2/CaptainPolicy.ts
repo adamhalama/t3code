@@ -283,10 +283,10 @@ export function reserve(p: Policy, who: string, epoch: string, now: number) {
   return transaction(p, (db) => {
     expire(db, now);
     const items = db
-      .prepare(`SELECT id FROM captain_inbox WHERE recipient IN (SELECT value FROM json_each(?)) AND state='open'
+      .prepare(`SELECT id FROM captain_inbox_v2 WHERE recipient IN (SELECT value FROM json_each(?)) AND state='open'
       AND available<=? AND (until_at IS NULL OR until_at>?) AND posted<=?
       AND (SELECT count(*) FROM notice n,json_each(n.items) j
-        WHERE n.status!='skipped' AND j.value=captain_inbox.id)<3
+        WHERE n.status!='skipped' AND j.value=captain_inbox_v2.id)<3
       ORDER BY posted,id LIMIT 30`)
       .all(recipients, now - 60, now, now - 60);
     if (
@@ -316,7 +316,7 @@ export function reminderCurrent(
   return transaction(p, (db) => {
     expire(db, now);
     return !!db
-      .prepare(`SELECT 1 FROM notice n,json_each(n.items) j JOIN captain_inbox m ON m.id=j.value
+      .prepare(`SELECT 1 FROM notice n,json_each(n.items) j JOIN captain_inbox_v2 m ON m.id=j.value
       WHERE n.id=? AND n.recipient=? AND n.run=? AND n.status='reserved' AND m.recipient IN (SELECT value FROM json_each(?))
       AND m.state='open' AND m.available<=? AND (m.until_at IS NULL OR m.until_at>?)`)
       .get(notice, who, run, JSON.stringify(handles(p.projects[who]!)), now - 60, now);

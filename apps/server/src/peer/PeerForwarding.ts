@@ -323,6 +323,7 @@ const make = Effect.gen(function* () {
         // fork: an unknown outcome still owes a worker, even after a refused retry.
         Effect.tapError((error) =>
           refused &&
+          // oxlint-disable-next-line effecttsgo/instance-of-schema -- Schema.is also accepts lost replies with the same wire schema. Only the local subclass proves non-delivery.
           (error instanceof PeerMcpClient.PeerCallNotSent ||
             error.code === "invalid_request" ||
             error.code === "capability_denied" ||

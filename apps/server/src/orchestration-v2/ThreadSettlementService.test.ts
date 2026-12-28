@@ -246,6 +246,21 @@ describe("resolveAutoSettlementAt", () => {
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({
         ...managed,
+        pilot: { ...managed.pilot, sidebar: false },
+      }),
+    ).toBeNull();
+    const unlinked = {
+      ...input,
+      thread: { ...thread, createdBy: "agent" as const },
+      pullRequest: link.snapshot,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({ ...unlinked, autoSettleAfterDays: null }),
+    ).toBeNull();
+    expect(ThreadSettlementService.resolveAutoSettlementAt(unlinked)).toEqual(at(-2000));
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...managed,
         thread: { ...worker, tags: tags.slice(0, -1) },
       }),
     ).toBeNull();

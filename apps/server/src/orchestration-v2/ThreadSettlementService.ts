@@ -364,7 +364,11 @@ export function resolveAutoSettlementAt(input: {
   if (input.captain && thread.tags?.some(hasCaptainPrefix))
     return pullRequest === null ? thread.updatedAt : null;
   const activityAtMs = threadActivityAtMs(thread);
-  if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
+  if (
+    rule !== "inactivity" &&
+    pullRequest !== null &&
+    pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)
+  ) {
     return DateTime.makeUnsafe(activityAtMs);
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
@@ -594,7 +598,7 @@ export const make = Effect.gen(function* () {
         );
 
       return (
-        (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
+        (rule === "implementation" || automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
         isAutoSettlementCandidate(thread, nowMs)
       );
     });

@@ -938,7 +938,9 @@ export const make = Effect.gen(function* () {
             .pipe(
               Effect.provideService(
                 Orchestrator.CreatedPullRequest,
-                item.status === "completed" &&
+                // A compound command can print an existing PR and skip creation entirely.
+                shellSegments(shellScript(item.input).trim()).length === 1 &&
+                  item.status === "completed" &&
                   !item.outputIndicatesFailure &&
                   (item.exitCode ?? 0) === 0,
               ),

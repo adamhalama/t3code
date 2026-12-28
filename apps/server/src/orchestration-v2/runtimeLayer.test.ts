@@ -2859,8 +2859,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* settings.updateSettings({ captainPilot: { ...pilot, roster: [planner] } });
       yield* attempt("planner").pipe(Effect.flip);
       yield* settings.updateSettings({ captainPilot: { ...pilot, mode: "off" } });
-      yield* settings.updateSettings({ captainPilot: pilot });
-      yield* attempt("implementation");
+      yield* attempt("personal-off");
       assert.equal(
         (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
         "settled",

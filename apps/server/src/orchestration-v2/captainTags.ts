@@ -109,7 +109,7 @@ export function settlementRule(
   if (pilot.roster.some((row) => representsCaptain(row, thread.id))) return "manual";
   if (thread.lineage.sideChat || thread.lineage.relationshipToParent === "subagent")
     return "native";
-  if (!pilot.sidebar && !thread.captainId) return "native";
+  if (!pilot.sidebar) return "native";
   if (
     thread.pullRequests?.some(
       (link) => link.source === "created" && link.createdInThreadId === thread.id,
@@ -120,11 +120,10 @@ export function settlementRule(
     thread.createdBy === "user" ||
     thread.pullRequests?.length ||
     thread.linkedPullRequest ||
-    thread.branchPullRequest ||
-    thread.branch
+    thread.branchPullRequest
   )
     return "manual";
-  return "native";
+  return thread.branch ? "inactivity" : "native";
 }
 
 // Re-read this evidence under the dispatch lock. Another PR can veto settlement,

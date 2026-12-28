@@ -1085,6 +1085,12 @@ describe("PullRequestSyncReactor", () => {
       linked: [42],
     },
     {
+      name: "short circuit may report an existing PR",
+      input: "gh pr view --json url --jq .url || gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/125",
+      linked: [125],
+    },
+    {
       name: "a read with no create",
       input: "gh pr view 124 --json url --jq .url",
       output: "https://github.com/owner/repository/pull/124",
@@ -1105,6 +1111,11 @@ describe("PullRequestSyncReactor", () => {
         const reactor = yield* startAndSweep(fixture);
         const child = ThreadId.make("delegated-child");
         const links = yield* linksFrom(fixture, reactor, [commandRan(child, input, output)]);
+        if (input.includes("||")) {
+          const saved = (yield* (yield* Orchestrator.OrchestratorV2).getThreadShell(child))
+            ?.pullRequests;
+          assert.equal(saved?.find((link) => link.number === 125)?.createdInThreadId, undefined);
+        }
 
         assert.deepStrictEqual(
           links.map((command) => [command.threadId, command.number, command.source]),
@@ -1128,6 +1139,7 @@ describe("PullRequestSyncReactor", () => {
         assert.strictEqual(settled.type, "turn-item.updated");
         if (settled.type !== "turn-item.updated") return;
 
+        const agent = ThreadId.make("agent");
         const links = yield* linksFrom(fixture, reactor, [
           { ...settled, payload: { ...settled.payload, status: "running" } },
           settled,
@@ -1139,6 +1151,9 @@ describe("PullRequestSyncReactor", () => {
           [124, 124],
         );
         assert.strictEqual(links[0]!.commandId, links[1]!.commandId);
+        const saved = (yield* (yield* Orchestrator.OrchestratorV2).getThreadShell(agent))
+          ?.pullRequests;
+        assert.equal(saved?.find((link) => link.number === 124)?.createdInThreadId, agent);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

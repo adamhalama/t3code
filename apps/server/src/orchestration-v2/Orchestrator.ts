@@ -1,7 +1,13 @@
 import * as Equal from "effect/Equal";
 import * as Captain from "./CaptainPolicy.ts";
 import { activeBinding, hasCaptainPrefix, isCaptainReceipt } from "@t3tools/contracts/threadTags";
-import { captainMaySettle, changeCaptainTag, requiresManualSettlement } from "./captainTags.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import {
+  captainMaySettle,
+  changeCaptainTag,
+  settlementRule,
+  finishedImplementation,
+} from "./captainTags.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -753,6 +759,11 @@ export interface OrchestratorV2Shape {
     afterSequence?: number,
   ) => Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
 }
+
+// Only creation paths provide this. Client link commands and branch discovery cannot assert ownership.
+export const CreatedPullRequest = Context.Reference<boolean>("t3/pr/created", {
+  defaultValue: () => false,
+});
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
   "t3/orchestration-v2/Orchestrator/OrchestratorV2",
@@ -6445,6 +6456,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    const createdHere =
+      command.type === "thread.pull-request.link" &&
+      command.source === "created" &&
+      (yield* CreatedPullRequest);
     let markUnreadVisitedAt: DateTime.Utc | null = null;
     if (command.type === "thread.mark-unread") {
       const shell = yield* projectionStore
@@ -6748,7 +6763,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               existing?.source === "stack-dismissed" &&
               command.source !== "stack" &&
               command.source !== "stack-dismissed";
-            if (existing && !undismisses) return thread;
+            if (existing && !undismisses) {
+              // An explicit link or watch can race the command completion.
+              if (!createdHere || existing.createdInThreadId === thread.id) return thread;
+              return {
+                ...thread,
+                pullRequests: links.map((entry) =>
+                  entry === existing
+                    ? { ...entry, source: "created" as const, createdInThreadId: thread.id }
+                    : entry,
+                ),
+                updatedAt: now,
+              };
+            }
             // A synced link carries the host's URL, whose path can give another key for the
             // same pull request (a forge served under a subpath).
             const url = canonicalizeGitCafePullRequestUrl(command.url);
@@ -6761,6 +6788,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? {
                   ...existing,
                   source: command.source,
+                  createdInThreadId: createdHere ? thread.id : undefined,
                   // Restoring a dismissed link links it anew; settlement and sync read linkedAt.
                   linkedAt: DateTime.formatIso(now),
                   url,
@@ -6775,6 +6803,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     repositoryWebUrl: command.repositoryWebUrl,
                   }),
                   source: command.source,
+                  ...(createdHere ? { createdInThreadId: thread.id } : {}),
                   linkedAt: DateTime.formatIso(now),
                   snapshot: null,
                   stack: null,
@@ -6824,6 +6853,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     source: "stack-dismissed" as const,
                     snapshot: null,
                     stack: null,
+                    createdInThreadId: undefined,
                     reviewTarget: undefined,
                   },
             );
@@ -19598,13 +19628,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }
           }
         }
-        const pilot = yield* pilotSettings;
-        if (requiresManualSettlement(pilot, thread))
+        const currentSettings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const pilot = currentSettings.captainPilot;
+        const rule = settlementRule(pilot, thread);
+        if (rule === "manual")
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
             cause: "A personal thread requires manual settlement.",
           });
+        if (rule === "implementation") {
+          const [candidate] = yield* projectionStore
+            .getSettlementCandidates(thread.id)
+            .pipe(mapDispatchError(command));
+          const project = resolveProjectSettings(currentSettings, thread.projectId).settings;
+          const shell = yield* projectionStore
+            .getThreadShell(thread.id)
+            .pipe(mapDispatchError(command));
+          if (
+            !candidate ||
+            !finishedImplementation(candidate, project.sidebarAutoSettleOnMerge) ||
+            !shell ||
+            shell.hasActionableProposedPlan ||
+            shell.activeRunId ||
+            runs.some((run) => run.status === "queued") ||
+            (yield* nestedRequestPending(thread.id))
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "The implementation still has pending work or lacks a finished pull request.",
+            });
+          }
+        }
         const binding = activeBinding(pilot, thread);
         if (
           thread.linkedCaptain ||
@@ -19651,7 +19707,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .pipe(mapDispatchError(command));
           if (
             !shell ||
-            !captainMaySettle(shell) ||
+            !captainMaySettle(shell, rule === "implementation") ||
             captainOutputPending(runs) ||
             isSnoozed(shell, DateTime.toEpochMillis(yield* DateTime.now)) ||
             shell.hasActionableProposedPlan ||

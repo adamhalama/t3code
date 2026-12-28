@@ -936,6 +936,12 @@ export const make = Effect.gen(function* () {
               source: "created",
             })
             .pipe(
+              Effect.provideService(
+                Orchestrator.CreatedPullRequest,
+                item.status === "completed" &&
+                  !item.outputIndicatesFailure &&
+                  (item.exitCode ?? 0) === 0,
+              ),
               Effect.catchCause(
                 logSkipped("linking a pull request a command created failed", { threadId }),
               ),

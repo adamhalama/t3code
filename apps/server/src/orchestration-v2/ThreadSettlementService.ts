@@ -2,7 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpThreadListResult } from "@t3tools/contracts/orchestratorMcp";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
-import { activeBinding, hasCaptainPrefix } from "@t3tools/contracts/threadTags";
+import { activeBinding, hasCaptainPrefix, type CaptainPilot } from "@t3tools/contracts/threadTags";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -59,7 +59,7 @@ import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import { deliverWorkerResults } from "./CaptainMailbox.ts";
 import * as Captain from "./CaptainPolicy.ts";
 import { representsCaptain } from "@t3tools/contracts/threadTags";
-import { captainMaySettle, requiresManualSettlement } from "./captainTags.ts";
+import { captainMaySettle, settlementRule, finishedImplementation } from "./captainTags.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
@@ -254,9 +254,11 @@ export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
   captain = false,
+  implementation = false,
 ): boolean {
   if (thread.linkedCaptain) return false;
-  if (captain && (!captainMaySettle(thread) || isSnoozed(thread, nowMs))) return false;
+  if (captain && (!captainMaySettle(thread, implementation) || isSnoozed(thread, nowMs)))
+    return false;
   if (thread.archivedAt !== null || thread.settledOverride === "settled") return false;
   if (
     thread.settledOverride === "active" &&
@@ -309,8 +311,17 @@ export function resolveAutoSettlementAt(input: {
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
   readonly captain?: boolean;
+  readonly pilot?: CaptainPilot;
 }): DateTime.Utc | null {
   const { thread } = input;
+  const rule = settlementRule(input.pilot, thread);
+  if (rule === "manual") return null;
+  if (rule === "implementation") {
+    return finishedImplementation(thread, input.autoSettleOnMerge) &&
+      isAutoSettlementCandidate(thread, input.nowMs, input.captain, true)
+      ? DateTime.makeUnsafe(threadActivityAtMs(thread))
+      : null;
+  }
   let pullRequest = input.pullRequest;
   let savedLinks = thread.pullRequests ?? [];
   let branchLink: SettlementPullRequestLink | undefined;
@@ -563,7 +574,8 @@ export const make = Effect.gen(function* () {
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const candidates = threads.filter((thread) => {
-      if (requiresManualSettlement(settings.captainPilot, thread)) return false;
+      const rule = settlementRule(settings.captainPilot, thread);
+      if (rule === "manual") return false;
       const binding = activeBinding(settings.captainPilot, thread);
       if (
         settings.captainPilot.mode === "active" &&
@@ -578,7 +590,7 @@ export const make = Effect.gen(function* () {
           !!thread.captainId &&
           settings.captainPilot.settlement &&
           settings.captainPilot.mailbox &&
-          isAutoSettlementCandidate(thread, nowMs, true)
+          isAutoSettlementCandidate(thread, nowMs, true, rule === "implementation")
         );
 
       return (
@@ -616,6 +628,7 @@ export const make = Effect.gen(function* () {
           pullRequest,
           nowMs: DateTime.toEpochMillis(decisionNow),
           captain: registered,
+          pilot: current.captainPilot,
           autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
@@ -661,6 +674,7 @@ export const make = Effect.gen(function* () {
           pullRequest: null,
           nowMs,
           captain: !!activeBinding(settings.captainPilot, thread),
+          pilot: settings.captainPilot,
           autoSettleAfterDays: projectSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: projectSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: projectSettings.sidebarAutoSettleKeepPullRequests,
@@ -771,6 +785,8 @@ export const make = Effect.gen(function* () {
           resolveAutoSettlementAt({
             thread,
             pullRequest,
+            pilot: currentSettings.captainPilot,
+            captain: !!activeBinding(currentSettings.captainPilot, thread),
             nowMs: DateTime.toEpochMillis(decisionNow),
             autoSettleAfterDays: settings.sidebarAutoSettleAfterDays,
             autoSettleOnMerge: settings.sidebarAutoSettleOnMerge,

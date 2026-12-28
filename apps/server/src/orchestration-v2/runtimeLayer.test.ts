@@ -2813,8 +2813,54 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const refusal = yield* settle("personal-auto").pipe(Effect.flip);
       assert.match(String("cause" in refusal ? refusal.cause : refusal), /personal thread/i);
       assert.equal((yield* store.getSettlementCandidates(threadId))[0]?.createdBy, "user");
+      const key = { host: "github.com", repository: "owner/project", number: 42 };
+      const link = (id: string) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(id),
+          threadId,
+          ...key,
+          url: "https://github.com/owner/project/pull/42",
+          source: "created",
+        });
+      // Discovery also uses source "created". Only the subsequent creation receipt proves ownership.
+      yield* link("discovered");
+      const time = DateTime.formatIso(yield* DateTime.now);
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-link.sync",
+        commandId: CommandId.make("pr-merged"),
+        threadId,
+        ...key,
+        stack: null,
+        snapshot: {
+          state: "merged",
+          mergedAt: time,
+          updatedAt: time,
+          syncedAt: time,
+          title: "Fix",
+          headBranch: "feature",
+          baseBranch: "main",
+          isDraft: false,
+        },
+      });
+      const attempt = (id: string) =>
+        Effect.gen(function* () {
+          const [candidate] = yield* store.getSettlementCandidates(threadId);
+          yield* orchestrator.dispatch({
+            type: "thread.auto-settle",
+            threadId,
+            commandId: CommandId.make(id),
+            snapshotAt: candidate!.updatedAt,
+          });
+        });
+      yield* attempt("reference-only").pipe(Effect.flip);
+      yield* link("confirmed").pipe(Effect.provideService(Orchestrator.CreatedPullRequest, true));
+      const planner = { name: "build", project: projectId, captain: threadId };
+      yield* settings.updateSettings({ captainPilot: { ...pilot, roster: [planner] } });
+      yield* attempt("planner").pipe(Effect.flip);
       yield* settings.updateSettings({ captainPilot: { ...pilot, mode: "off" } });
-      yield* settle("personal-off");
+      yield* settings.updateSettings({ captainPilot: pilot });
+      yield* attempt("implementation");
       assert.equal(
         (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
         "settled",

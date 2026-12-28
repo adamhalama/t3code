@@ -157,6 +157,99 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("settles only a thread's own finished implementation and preserves captain holds", () => {
+    const thread = shell({
+      status: "completed",
+      latestRunId: RunId.make("one"),
+      latestRunCompletedAt: at(-2000),
+      branch: "feature",
+    });
+    const link = {
+      ...persistedLink("merged", at(-3000)),
+      source: "created" as const,
+      createdInThreadId: thread.id,
+    };
+    const pilot = {
+      mode: "active" as const,
+      sidebar: true,
+      settlement: true,
+      reminders: false,
+      mailbox: true,
+      roster: [],
+    };
+    const input = {
+      thread: { ...thread, pullRequests: [link] },
+      pilot,
+      nowMs: NOW_MS,
+      autoSettleAfterDays: 0,
+      autoSettleOnMerge: true,
+      pullRequest: null,
+    };
+    const decide = (patch: Partial<SettlementShell>) =>
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: { ...input.thread, ...patch },
+      });
+    expect(decide({})).toEqual(at(-2000));
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({ ...input, autoSettleOnMerge: false }),
+    ).toBeNull();
+    expect(
+      decide({
+        pullRequests: [
+          {
+            ...link,
+            snapshot: {
+              ...link.snapshot!,
+              state: "closed",
+              mergedAt: null,
+              closedAt: DateTime.formatIso(at(-1000)),
+            },
+          },
+        ],
+      }),
+    ).toEqual(at(-2000));
+    for (const patch of [
+      { pullRequests: [{ ...link, createdInThreadId: undefined }] },
+      { pullRequests: [{ ...link, createdInThreadId: ThreadId.make("other") }] },
+      { pullRequests: [{ ...link, source: "manual" as const, reviewTarget: true }] },
+      { pullRequests: [link, { ...persistedLink("open", at(-4000)), number: 43 }] },
+      { pullRequests: [link, { ...persistedLink(null, at(-4000)), number: 43 }] },
+      { pullRequests: [{ ...link, linkedAt: DateTime.formatIso(at(-1)) }] },
+      { branch: "other" },
+      { pinnedAt: at(-1) },
+      { latestResumingMessageAt: at(-1) },
+      { status: "failed" as const },
+    ])
+      expect(decide(patch)).toBeNull();
+    const planner = { name: "build", project: thread.projectId, captain: thread.id };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        pilot: { ...pilot, roster: [planner] },
+      }),
+    ).toBeNull();
+    const tags = ["owner:build", "scope:small", "verified:build", "release:build"];
+    const worker = {
+      ...input.thread,
+      createdBy: "agent" as const,
+      captainId: ThreadId.make("planner"),
+      tags,
+    };
+    const managed = {
+      ...input,
+      captain: true,
+      thread: worker,
+      pilot: { ...pilot, roster: [{ ...planner, captain: worker.captainId }] },
+    };
+    expect(ThreadSettlementService.resolveAutoSettlementAt(managed)).toEqual(at(-2000));
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...managed,
+        thread: { ...worker, tags: tags.slice(0, -1) },
+      }),
+    ).toBeNull();
+  });
   it("only settles completed, verified work after all captains have released it", () => {
     const tags = [
       "owner:build",

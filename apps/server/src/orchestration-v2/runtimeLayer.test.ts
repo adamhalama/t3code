@@ -2372,6 +2372,138 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     return { requestId, nodeId, itemId };
   });
 
+  it.effect("registers only an explicit first planner command before provider execution", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const projectId = ProjectId.make("inboxes");
+      yield* seedProject({
+        projectId,
+        title: "Work",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const pilot = {
+        ...(yield* settings.getSettings).captainPilot,
+        mode: "active" as const,
+        mailbox: true,
+        automatic: true,
+      };
+      yield* settings.updateSettings({ captainPilot: pilot });
+      const create = (id: string, text?: string) => ({
+        type: "thread.create" as const,
+        commandId: CommandId.make("create-" + id),
+        threadId: ThreadId.make(id),
+        projectId,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        title: "$planner",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        ...(text
+          ? { initialMessage: { messageId: MessageId.make("msg-" + id), text, attachments: [] } }
+          : {}),
+      });
+      const send = (id: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send-" + id),
+          threadId: ThreadId.make(id),
+          createdBy: "user",
+          creationSource: "mobile",
+          messageId: MessageId.make("follow-" + id),
+          text: "/planner\nstart",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+      for (const [i, text] of [
+        "$planners",
+        "/planner-more",
+        "Use $planner",
+        "‘/planner’",
+        "`$planner`",
+        "$planner.",
+        " /planner",
+      ].entries())
+        yield* orchestrator.dispatch(create("example-" + i, text));
+      yield* send("example-0");
+      yield* orchestrator.dispatch({
+        ...create("agent", "$planner"),
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* orchestrator.dispatch(create("mobile"));
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("side-fork"),
+        sourceThreadId: ThreadId.make("mobile"),
+        targetThreadId: ThreadId.make("side"),
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* send("side");
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+      const first = create("web", "$planner start");
+      yield* Effect.all([orchestrator.dispatch(first), send("mobile")], {
+        concurrency: "unbounded",
+      });
+      yield* orchestrator.dispatch(first);
+      const roster = (yield* settings.getSettings).captainPilot.roster;
+      assert.deepEqual(roster.map((row) => row.captain).sort(), ["mobile", "web"]);
+      assert.equal(new Set(roster.map((row) => row.name)).size, 2);
+      const threadId = first.threadId;
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const end = DateTime.makeUnsafe(DateTime.toEpochMillis(run.requestedAt) + 100);
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make("planner-complete"),
+        events: [
+          {
+            id: EventId.make("planner-finished"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: end,
+            payload: { ...run, status: "completed", startedAt: run.requestedAt, completedAt: end },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-first"),
+        threadId,
+      });
+      assert.isNotNull((yield* orchestrator.getThreadShell(threadId))?.settledAt);
+      yield* orchestrator.dispatch({
+        type: "thread.unsettle",
+        commandId: CommandId.make("reopen-first"),
+        threadId,
+        reason: "user",
+      });
+      assert.isNull((yield* orchestrator.getThreadShell(threadId))?.settledAt);
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, roster);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((r) => r.id),
+        [run.id],
+      );
+      for (const [i, change] of [
+        { mode: "off" as const },
+        { mode: "observe" as const },
+        { automatic: false },
+        { mailbox: false },
+      ].entries()) {
+        yield* settings.updateSettings({ captainPilot: { ...pilot, roster, ...change } });
+        yield* orchestrator.dispatch(create("disabled-" + i, "/planner"));
+        assert.deepEqual((yield* settings.getSettings).captainPilot.roster, roster);
+      }
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("guards captain self-registration, promised output and idle-only reminders", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2732,6 +2864,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             },
           ],
         );
+        const linked = store.getLinkedCaptainWorkers!("paired", "other-machine", 0);
+        assert.deepEqual(
+          (yield* linked).map((row) => ({ ...row })),
+          [{ ticket: owner.ticket, worker: remoteId, captain: caller.id, closed: 0 }],
+        );
+        assert.deepEqual(yield* store.getLinkedCaptainWorkers!("wrong", "other-machine", 0), []);
         const snapshotAt = (yield* orchestrator.getThreadProjection(remoteId)).thread.updatedAt;
         yield* orchestrator
           .dispatch({
@@ -2761,6 +2899,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           "owner:auto",
           "action:test",
         ]);
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("close-linked"),
+          threadId: remoteId,
+        });
+        assert.equal((yield* linked)[0]?.closed, 1);
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make("open-linked"),
+          threadId: remoteId,
+          reason: "user",
+        });
+        assert.equal((yield* linked)[0]?.closed, 0);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
   it.effect("keeps personal threads active when a stale automatic settlement arrives", () =>

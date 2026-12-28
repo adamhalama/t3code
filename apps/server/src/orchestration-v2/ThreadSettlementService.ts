@@ -478,14 +478,17 @@ const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(fun
               success: OrchestratorMcpThreadListResult,
             })
             .pipe(Effect.timeout("30 seconds"));
-          if (!reply.captainResults?.length) return;
+          if (!reply.captainResults?.length && !reply.captainWorkers?.length) return;
           const current = (yield* settings.getSettings).captainPilot;
           if (!current.mailbox || current.mode !== "active") return;
           const live = Captain.live(current, settings.captainDatabase);
           if (!live || live.env !== policy.env) return;
           deliverWorkerResults(
             live,
-            reply.captainResults.map((r) => ({ ...r, remote: { environment, ticket: r.ticket } })),
+            [...(reply.captainResults ?? []), ...(reply.captainWorkers ?? [])].map((r) => ({
+              ...r,
+              remote: { environment, ticket: r.ticket, pairedAt: expectedLinkedAt },
+            })),
             DateTime.toEpochMillis(yield* DateTime.now) / 1000,
           );
           if (reply.nextCursor === null || reply.nextCursor !== cursor + 100) return;
@@ -568,6 +571,8 @@ export const make = Effect.gen(function* () {
           deliverWorkerResults(policy, results, DateTime.toEpochMillis(yield* DateTime.now) / 1000);
       }
     }
+    if (threadId === undefined && settingsService.refreshCaptainWork)
+      yield* settingsService.refreshCaptainWork;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
@@ -1264,6 +1269,8 @@ export const make = Effect.gen(function* () {
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     const foreground = isForegroundItem(event);
     switch (event.type) {
+      case "thread.unsettled":
+        return settingsService.refreshCaptainWork ?? Effect.void;
       case "thread.settled":
         return cleanUpSettledThread(event.threadId).pipe(
           Effect.andThen(retryHeldSettleScripts),
@@ -1330,7 +1337,9 @@ export const make = Effect.gen(function* () {
   // run or loss of eligibility starts the full grace period over.
   const idleSince = new Map<string, { run: string; since: number }>();
   const checkMail = Effect.gen(function* () {
-    const config = (yield* settingsService.getSettings).captainPilot;
+    // fork: include changes outside the orchestration log (mail pickup, expiry and linked receipts).
+    if (settingsService.refreshCaptainWork) yield* settingsService.refreshCaptainWork;
+    const { captainPilot: config, settledCaptains } = yield* settingsService.getSettings;
     if (config.mode !== "active" || !config.mailbox || !config.reminders || !config.roster.length) {
       idleSince.clear();
       return;
@@ -1339,7 +1348,12 @@ export const make = Effect.gen(function* () {
     if (!p) return;
     for (const id of idleSince.keys())
       if (!config.roster.some((c) => c.captain === id)) idleSince.delete(id);
+    const settled = new Set(settledCaptains?.map((row) => row.captain));
     for (const row of config.roster) {
+      if (settled.has(row.captain)) {
+        idleSince.delete(row.captain);
+        continue;
+      }
       const threadId = ThreadId.make(row.captain);
       const shell = yield* projections.getThreadShell(threadId);
       const now = DateTime.toEpochMillis(yield* DateTime.now);

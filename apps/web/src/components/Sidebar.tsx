@@ -318,7 +318,7 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
-import { captainPlacement } from "@t3tools/client-runtime/state/captainPlacement";
+import { captainPlacement, plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -1129,6 +1129,31 @@ function readRouteThreadKey(router: AnyRouter): string | null {
       : null;
   const ref = resolveActiveThreadRouteRef(target, draft);
   return ref === null ? null : scopedThreadKey(ref);
+}
+
+// fork: open the original thread without changing its settlement or ownership.
+function PlannerWarnings({
+  excluded,
+  open,
+}: {
+  excluded: ReadonlySet<EnvironmentId>;
+  open: (ref: ScopedThreadRef) => void;
+}) {
+  const m = useMessages();
+  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  return plannerWarnings(configs, m).map((row) =>
+    excluded.has(row.environmentId) ? null : (
+      <button
+        type="button"
+        className="flex w-full flex-col rounded-md px-2 py-1.5 text-start text-xs text-warning-foreground hover:bg-sidebar-row-hover"
+        key={row.key}
+        onClick={() => open(scopeThreadRef(row.environmentId, row.threadId))}
+      >
+        <span className="w-full truncate font-medium">{row.title}</span>
+        <span>{row.detail}</span>
+      </button>
+    ),
+  );
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
@@ -4072,6 +4097,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {showThreadList && (
+            <PlannerWarnings excluded={excludedEnvironmentIds} open={navigateToThread} />
+          )}
           {showRecentSearches ? (
             <>
               <SidebarRecentSearches

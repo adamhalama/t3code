@@ -272,6 +272,12 @@ it.effect(
       };
       const directory = read(yield* call({ action: "directory" }));
       expect(directory.noteRecipients).toHaveLength(2);
+      const registered = read(yield* call({ action: "directory" }, primary.id));
+      expect(registered.captains).toEqual(["current", "other"]);
+      expect(registered.topics.map((row: { name: string }) => row.name)).not.toContain("old");
+      expect(registered.noteRecipients).toEqual(
+        directory.noteRecipients.filter((r: { lead: string }) => r.lead === "other"),
+      );
       expect(directory).toEqual({
         noteRecipients: expect.arrayContaining(
           [primary, second].map((t, i) => ({

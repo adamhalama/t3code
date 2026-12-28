@@ -1091,6 +1091,14 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  readonly getLinkedCaptainWorkers?: (
+    session: string,
+    origin: string,
+    cursor: number,
+  ) => Effect.Effect<
+    readonly import("@t3tools/contracts/orchestratorMcp").LinkedCaptainWorker[],
+    ProjectionStoreV2Error
+  >;
   readonly getLinkedCaptainResults?: (
     session: string,
     origin: string,
@@ -13770,6 +13778,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // Separate from settlement candidates: pinned, snoozed and protected workers still owe results.
     // Stable ordering, including older runs completed while the owner was offline.
     // Each reconciliation starts at zero. A concurrent change is replayed next time.
+    // fork: a worker can settle before any reportable run, or reopen after its last result.
+    const getLinkedCaptainWorkers = (session: string, origin: string, cursor: number) =>
+      sql<import("@t3tools/contracts/orchestratorMcp").LinkedCaptainWorker>`
+        SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.linkedCaptain.threadId') AS captain,
+          json_extract(t.payload_json, '$.linkedCaptain.ticket') AS ticket,
+          (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL OR json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+            OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS closed
+        FROM orchestration_v2_projection_threads t
+        WHERE json_extract(t.payload_json, '$.linkOrigin.sessionId') = ${session}
+          AND json_extract(t.payload_json, '$.linkedCaptain.environmentId') = ${origin}
+        ORDER BY t.thread_id LIMIT 100 OFFSET ${cursor}
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
     const getLinkedCaptainResults = (session: string, origin: string, cursor: number) =>
       sql<import("@t3tools/contracts/orchestratorMcp").LinkedCaptainResult>`
         SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.linkedCaptain.threadId') AS captain,
@@ -15180,6 +15200,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
+      getLinkedCaptainWorkers: readOnReader(getLinkedCaptainWorkers),
       getLinkedCaptainResults: readOnReader(getLinkedCaptainResults),
       getCaptainResults: readOnReader(getCaptainResults),
       getSettlementCandidates: readOnReader(getSettlementCandidates),

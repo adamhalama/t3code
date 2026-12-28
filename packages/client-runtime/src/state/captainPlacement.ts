@@ -1,3 +1,7 @@
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type { SettledCaptain } from "@t3tools/contracts/threadTags";
+import { msg, type M } from "gt-i18n";
 import { captainRoster } from "@t3tools/contracts/threadTags";
 import type { EnvironmentThreadShell } from "./models.ts";
 
@@ -103,4 +107,41 @@ export function captainPlacement(thread: Input): {
     section: "managed",
     reason: thread.source?.captainId && thread.captainView ? thread.captainView : owner!,
   };
+}
+
+// Settled shells may be outside the loaded window. Never infer clearance from that window.
+export function captainWorkLabel(row: SettledCaptain, resolve: M) {
+  return [
+    row.workers && resolve(msg`Workers ${{ count: row.workers }}`),
+    row.linked && resolve(msg`Linked workers ${{ count: row.linked }}`),
+    row.mail && resolve(msg`Pending mail ${{ count: row.mail }}`),
+    row.requests && resolve(msg`Open requests ${{ count: row.requests }}`),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function plannerWarnings(
+  configs: ReadonlyMap<EnvironmentId, Pick<ServerConfig, "settings">>,
+  resolve: M,
+) {
+  return [...configs].flatMap(([environmentId, { settings }]) => {
+    const pilot = settings.captainPilot;
+    if (pilot?.mode !== "active" || !pilot.mailbox) return [];
+    if (!settings.settledCaptains?.length) return [];
+    const registered = new Set(pilot.roster.map((r) => r.captain));
+    return settings.settledCaptains.flatMap((row) => {
+      const detail = captainWorkLabel(row, resolve);
+      if (!detail || !registered.has(row.captain)) return [];
+      return [
+        {
+          environmentId,
+          threadId: ThreadId.make(row.captain),
+          key: JSON.stringify([environmentId, row.captain]),
+          title: resolve(msg`Settled planner · ${{ title: row.title }}`),
+          detail,
+        },
+      ];
+    });
+  });
 }

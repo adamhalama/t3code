@@ -1,3 +1,5 @@
+import { plannerWarnings } from "./captainPlacement.ts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, type M } from "gt-i18n";
@@ -85,6 +87,50 @@ it("swaps Snooze into full swipe without promoting the second button when snooze
 });
 
 describe("planner visibility", () => {
+  it("shows outstanding settled planners without a loaded shell and drops stale handoffs", () => {
+    const environment = EnvironmentId.make("home");
+    const planner = { name: "plan", captain: "one", project: "project" };
+    const row = { captain: "one", title: "Plan", workers: 1, linked: 0, mail: 1, requests: 0 };
+    const warnings = (
+      summary = row,
+      roster = [planner],
+      mode: "active" | "off" | "observe" = "active",
+    ) =>
+      plannerWarnings(
+        new Map([
+          [
+            environment,
+            {
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                captainPilot: {
+                  ...DEFAULT_SERVER_SETTINGS.captainPilot,
+                  mode,
+                  mailbox: true,
+                  roster,
+                },
+                settledCaptains: [summary],
+              },
+            },
+          ],
+        ]),
+        mSource,
+      );
+    expect(warnings()).toMatchObject([
+      {
+        environmentId: environment,
+        threadId: "one",
+        title: "Settled planner · Plan",
+        detail: "Workers 1 · Pending mail 1",
+      },
+    ]);
+    expect(warnings({ ...row, workers: 0 })[0]?.detail).toBe("Pending mail 1");
+    expect(warnings({ ...row, mail: 0 })[0]?.detail).toBe("Workers 1");
+    expect(warnings({ ...row, mail: 0, workers: 0 })).toEqual([]);
+    expect(warnings(row, [])).toEqual([]);
+    expect(warnings(row, [planner], "off")).toEqual([]);
+    expect(warnings(row, [planner], "observe")).toEqual([]);
+  });
   const running = { ...pinned!, isCaptain: true, captainView: "build" };
   const finished = { ...working!, isCaptain: true, captainView: "review" };
   const idle = {

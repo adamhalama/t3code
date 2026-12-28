@@ -1,4 +1,12 @@
 {
+  "ddbe8cddaa4d1b8a": ["Mitarbeiter ", ["count"]],
+  "4893e74e12a1b947": ["Verknüpfte Mitarbeiter ", ["count"]],
+  "95dd68aba3963cc3": ["Offene Nachrichten ", ["count"]],
+  "dcb82ca5b1ee668c": ["Offene Anfragen ", ["count"]],
+  "3d1c38518a3164c0": ["Abgeschlossener Planer · ", ["title"]],
+  "8e4718c779c60cce": "Abgeschlossen",
+  "365ebec7515207e4": "Übergib die Arbeit oder öffne den Planer erneut, um sie abzuschließen.",
+  "d61dc74d2f106aad": "Registriere einen Planer bei der ersten Nachricht mit $planner oder /planner oder wenn er einen Mitarbeiter startet. Bestehende Zuständigkeiten bleiben beim Ausschalten erhalten.",
   "95a9be30ce99ad34": "Meine laufenden Threads in „In Arbeit“ verschieben",
   "a8ed904ca46aca3f": "Deine Threads",
   "82d5afc9f39752f8": "Selbst gestartete Threads bleiben sichtbar, bis du sie abschließt. Aktiviere diese Option, um sie nur während der Ausführung in „In Arbeit“ zu verschieben.",

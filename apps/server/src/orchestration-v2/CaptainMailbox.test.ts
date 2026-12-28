@@ -1,3 +1,4 @@
+import { summarizeCaptainWork } from "./CaptainWork.ts";
 // oxlint-disable effecttsgo/node-builtin-import -- Disposable SQLite files for the synchronous transaction boundary.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -56,6 +57,53 @@ describe("One-way planner notes", () => {
     text: "Review this finding.",
   };
   const ack = { action: "ack" as const, request: "note:1", claim: 1 };
+  it("keeps claims and late results visible after settlement, handoff and restart", () => {
+    using f = fixture();
+    const next = { name: "next", project: "s", captain: "next-thread" };
+    const before = { ...pilot, roster: [source, atlas, next] };
+    const p = Captain.live(before, f.policy.database)!;
+    leaveNote(p, "local", sender, target, note, () => 1);
+    const settled = [{ captain: "src", title: "Original" }];
+    const workers = [{ captain: "src", count: 1 }];
+    const view = () => summarizeCaptainWork(p, settled, workers, 2)[0]!;
+    expect(view()).toMatchObject({ workers: 1, mail: 1, requests: 0, linked: 0 });
+    f.call(source, { action: "pull" });
+    expect(view().mail).toBe(1);
+    expect(summarizeCaptainWork(p, settled, [], 2)[0]).toMatchObject({ workers: 0, mail: 1 });
+    f.call(source, ack, 2);
+    expect(view()).toMatchObject({ workers: 1, mail: 0 });
+    f.ask();
+    f.call(source, { action: "pull" }, 3);
+    f.call(source, { action: "answer", request: "one", claim: 1, text: "yes" }, 4);
+    expect(view()).toMatchObject({ mail: 0, requests: 1 });
+    Captain.reserveLinkedLaunch(p, "peer", "ticket", "src", "pair");
+    expect(view().linked).toBe(1);
+    const after = handOffCaptain(before, "src", next.captain)!;
+    const restart = () => Captain.live(decodePilot(after), f.policy.database)!;
+    const inherited = () =>
+      summarizeCaptainWork(restart(), [{ captain: next.captain, title: "Next" }], workers, 6)[0]!;
+    expect(inherited()).toMatchObject({ workers: 1, mail: 0, requests: 1, linked: 1 });
+    const result = {
+      captain: "src",
+      worker: "remote",
+      run: "done",
+      status: "completed",
+      remote: { environment: "peer", ticket: "ticket", pairedAt: "pair" },
+    };
+    deliverWorkerResults(
+      restart(),
+      [{ ...result, remote: { ...result.remote, pairedAt: "other" }, closed: 1 }],
+      5,
+    );
+    expect(inherited()).toMatchObject({ linked: 1, mail: 0 });
+    deliverWorkerResults(restart(), [result, result], 5);
+    expect(inherited()).toMatchObject({ linked: 1, mail: 1 });
+    deliverWorkerResults(restart(), [{ ...result, closed: 1 }], 6);
+    expect(inherited()).toMatchObject({ linked: 0, mail: 1 });
+    deliverWorkerResults(restart(), [{ ...result, closed: 0 }], 7);
+    expect(inherited()).toMatchObject({ linked: 1, mail: 1 });
+  });
+
   it("adds notes to an existing mailbox, preserving deduplication, idle grace and claim expiry", () => {
     using f = fixture();
     f.ask();
@@ -171,6 +219,24 @@ describe("One-way planner notes", () => {
 });
 
 describe("Captain pilot", () => {
+  it("rotates beyond the active limit without recycling a thread or handle", () => {
+    using f = fixture();
+    let current: CaptainPilot = { ...pilot, roster: [source] };
+    for (let i = 0; i < 105; i++) {
+      const prior = current.roster[0]!;
+      const next = { name: "owner-" + i, captain: "thread-" + i, project: "s" };
+      const before = { ...current, roster: [prior, next] };
+      Captain.transaction(Captain.live(before, f.policy.database)!, () => undefined);
+      current = decodePilot(handOffCaptain(before, prior.captain, next.captain)!);
+      expect(validActiveRosterChange(before, current)).toBe(true);
+    }
+    const p = Captain.live(current, f.policy.database)!;
+    expect(current.roster).toHaveLength(1);
+    expect(Captain.handles(current.roster[0]!)).toHaveLength(106);
+    expect(() => Captain.actor(p, "local", { id: "src", projectId: "s" })).toThrow();
+    expect(() => Captain.transaction(p, () => undefined)).not.toThrow();
+    expect(isPilot({ ...current, roster: [...current.roster, source] })).toBe(false);
+  });
   it("moves open and claimed work, reminders and replies to one registered successor", () => {
     using f = fixture();
     const next = { name: "next", captain: "next-thread", project: "s" };
@@ -339,12 +405,15 @@ describe("Captain pilot", () => {
     expect(() => Captain.reserveLinkedLaunch(f.policy, "box", "ticket", "atl", "original")).toThrow(
       /Conflicting/,
     );
-    const remote = { ...local, remote: { environment: "box", ticket: "ticket" } };
+    const remote = {
+      ...local,
+      remote: { environment: "box", ticket: "ticket", pairedAt: "original" },
+    };
     deliverWorkerResults(
       f.policy,
       [
         { ...remote, captain: "atl" },
-        { ...remote, remote: { environment: "unknown", ticket: "ticket" } },
+        { ...remote, remote: { environment: "unknown", ticket: "ticket", pairedAt: "original" } },
         local,
         remote,
       ],

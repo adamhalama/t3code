@@ -1,3 +1,7 @@
+// fork: outstanding planner work stays visible even when the settled shelf is collapsed.
+import { plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
+import { useServerConfigs } from "../../state/entities";
+import { AppText } from "../../components/ui/AppText";
 import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
@@ -43,6 +47,7 @@ import {
 } from "react";
 import {
   Platform,
+  Pressable,
   ScrollView,
   useWindowDimensions,
   View,
@@ -631,7 +636,15 @@ export function HomeScreen(props: HomeScreenProps) {
     onBeforeEnterSelection: () => openSwipeableRef.current?.close(),
   });
   const homeListItems = insertThreadListShelfSpacer(threadListItems);
+  const configs = useServerConfigs();
+  const warnings = hasSearchQuery
+    ? []
+    : plannerWarnings(configs, m).filter(
+        (row) =>
+          props.selectedEnvironmentId === null || props.selectedEnvironmentId === row.environmentId,
+      );
   const hasAnyThreads =
+    warnings.length > 0 ||
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListLayout.settledCount > 0 ||
@@ -647,7 +660,9 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0);
+  const listMounted =
+    hasAnyThreads &&
+    (Platform.OS !== "android" || threadListItems.length > 0 || warnings.length > 0);
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -1069,6 +1084,21 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      {warnings.map((row) => (
+        <Pressable
+          key={row.key}
+          accessibilityRole="button"
+          onPress={() => props.onOpenThread(row)}
+          className="min-h-[44px] justify-center px-5 py-2 active:opacity-70"
+        >
+          <AppText textRole="label" numberOfLines={1} className="text-warning-foreground">
+            {row.title}
+          </AppText>
+          <AppText textRole="footnote" className="text-warning-foreground">
+            {row.detail}
+          </AppText>
+        </Pressable>
+      ))}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1138,7 +1168,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0) {
+  if (Platform.OS === "android" && threadListItems.length === 0 && !warnings.length) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">

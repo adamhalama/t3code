@@ -6,7 +6,7 @@ One build supports staged activation and an immediate pause per server. The defa
 
 Choose one machine in **Settings → Labs → Captain management**. Turn on Peer mailbox and Automatic captains, then select Active. These controls can be changed without a restart. In Observe, expand **See placement reasons** for a preview. Turn off just Attention sidebar to restore the usual list while keeping deliveries.
 
-- **Automatic captains** registers the authenticated top-level launcher of a new task on demand. A task in another project on the same machine is supported. Single launches can opt out with `notifyOnCompletion: false` and no captain. Bulk creation registers prompts on initial creation. Empty threads, nested workers, side chats, delegated tasks, launches on peers without linked captain support and external clients retain their native behavior. Existing workers stay as they were.
+- **Automatic captains** opens an inbox on the first turn of a new local top-level conversation when your first message begins with `$planner` or `/planner`, followed by whitespace or the end of the message. It also registers the authenticated top-level launcher of a new task on demand. A task in another project on the same machine is supported. Single launches can opt out with `notifyOnCompletion: false` and no captain. Bulk creation registers prompts on initial creation. Empty threads, nested workers, side chats, delegated tasks, launches on peers without linked captain support and external clients retain their native behavior. Existing workers stay as they were.
 - **Only explicit PR requests** treats links as context. With the switch off, an open non-draft worker PR appears as Open PR. Planner links never trigger review. Use an action tag to ask for a decision.
 - **Your threads** shows conversations you started, identified by their recorded creator. With the attention sidebar active, a conversation can settle automatically when a PR it opened merges or closes. Opening an existing PR, reviewing it or sharing its branch does not count. Older links without a creation record stay open. An open or unsynced link, a later message, or a pending decision keeps the conversation open. Captains require manual settlement. Managed implementations still require verification, release and sealed evidence. Opening or leaving a conversation keeps it visible. **Move my running threads to Working** in General → Sidebar is a separate device preference, off by default. Manual pins, snoozes, settlement and the Needs you section still take priority. Linked machines use their own server settings for settlement.
 - **Planners** keeps registered captains visible above Working on desktop and web and in the active list on mobile. Opening a conversation never hides it. In **Settings → General → Sidebar**, **Move running planners to Working** is off by default. Turn it on per device to move unpinned planners into Working only during active runs. Questions, approvals and failures still surface immediately. Manual pins, snoozes and settlement take precedence.
@@ -15,6 +15,14 @@ Choose one machine in **Settings → Labs → Captain management**. Turn on Peer
 - For new automatically routed workers, terminal runs post a result card containing the worker ID, run ID and status. A retry or restart deduplicates by worker and run. The card's digest is its run ID for acknowledgment. This is separate from signed-off evidence. Read the worker, check what happened, and acknowledge the card. Mark a human action on the worker or on your own planner thread. Do not mark a linked PR for review merely because it exists.
 
 Under **See placement reasons**, select Test, Review, Decide, Merge or Unblock for a completed result. Automatic clears that follow-up. A new run supersedes it. The server holds automatic settlement while a follow-up is current or a worker has lost its captain. A replacement captain needs a fresh handle. Never reassign an old worker by editing its tags.
+
+## Settle or reopen a planner
+
+Settling a planner stops new notes and idle reminders. If it has unfinished work, its warning stays above the thread list while the mailbox is active. The server counts open local and linked workers, pending mail (including claimed cards), and open requests and invitations. A question can appear in both mail and requests until answered. A linked worker stays outstanding until its original peer reports closure. Late results can bring the warning back.
+
+Open the warning to inspect the conversation. Reopen it explicitly to pull and acknowledge mail or finish requests. Settle each worker separately when its work is complete. You can also transfer responsibility from Captain management. Settlement alone keeps the original handle and history. Reopening after a handoff leaves the work with the successor.
+
+Clean settled planners leave the current list. Settled planners and inherited handles do not use any of the 100 active registration slots. Off and Observe pause warnings. Pausing never reverses a handoff.
 
 ## Replace a captain
 
@@ -69,7 +77,7 @@ The report reads the local projection and the adjacent settings.json.captains.sq
 
 ## Roll back the version
 
-v0.1.16-fork.1 ends at migration 135. v0.1.18 ends at 185. For a full downgrade, stop the new server and app, retain the entire upgraded profile separately, restore the original app **and** its matching stopped snapshot, then check identity, projects, attachments and database integrity. Never open the upgraded profile with the old server. Work after the snapshot needs separate recovery. A code revert alone is suitable only on the same upstream database version. No captain-specific migrations touch the main database.
+v0.1.16-fork.1 ends at migration 135. v0.1.18 ends at 185. For a full downgrade, stop the new server and app, retain the entire upgraded profile separately, restore the original app **and** its matching stopped snapshot, then check identity, projects, attachments and database integrity. Never open the upgraded profile with the old server. Work after the snapshot needs separate recovery. Older builds can also reject more than 100 historical registrations or inherited handles. Use the matching stopped snapshot even when the main database version is unchanged. No captain-specific migrations touch the main database.
 
 ## Check the next upstream sync
 

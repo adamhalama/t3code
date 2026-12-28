@@ -1,3 +1,5 @@
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import { enrollCaptain, isNewLocalPlanner, isPlannerCommand } from "./CaptainEnrollment.ts";
 import * as Equal from "effect/Equal";
 import * as Captain from "./CaptainPolicy.ts";
 import { activeBinding, hasCaptainPrefix, isCaptainReceipt } from "@t3tools/contracts/threadTags";
@@ -723,6 +725,7 @@ export interface OrchestratorV2Shape {
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, OrchestratorV2Error>,
     OrchestratorV2Error
   >;
+  readonly getLinkedCaptainWorkers?: ProjectionStoreV2["Service"]["getLinkedCaptainWorkers"];
   readonly getLinkedCaptainResults?: ProjectionStoreV2["Service"]["getLinkedCaptainResults"];
   readonly getThreadShell: (
     threadId: ThreadId,
@@ -20600,6 +20603,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedEvents: [],
       } satisfies OrchestratorV2DispatchResult;
     }
+    // fork: enroll after validation, before committing any runnable provider effect.
+    // The dispatch lock covers both a combined launch and a first send to an empty thread.
+    const first =
+      command.type === "thread.create"
+        ? threadCreateInitialMessage(command)
+        : command.type === "message.dispatch"
+          ? command
+          : undefined;
+    if (
+      first &&
+      isPlannerCommand(first) &&
+      plan.events.some(
+        (event) => event.type === "run.created" && event.threadId === first.threadId,
+      ) &&
+      Captain.acceptsLinked(yield* pilotSettings)
+    ) {
+      const created = plan.events.find((event) => event.type === "thread.created");
+      const thread =
+        created?.payload ??
+        (yield* projectionStore
+          .getThreadShell(first.threadId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: first.threadId, cause }),
+            ),
+          ));
+      if (thread && isNewLocalPlanner(thread)) {
+        const name = "auto-" + canonicalJsonDigest([thread.projectId, thread.id]);
+        const enrolled = yield* enrollCaptain(
+          thread.id,
+          thread.projectId,
+          name,
+          serverSettings,
+        ).pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause,
+              }),
+          ),
+        );
+        if (!enrolled) return yield* stale();
+      }
+    }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const commit = eventSink
       .commitCommand({
@@ -22107,6 +22156,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.map(Effect.mapError(shellProjectionError)),
         );
     }),
+    getLinkedCaptainWorkers: projectionStore.getLinkedCaptainWorkers,
     getLinkedCaptainResults: projectionStore.getLinkedCaptainResults,
     getThreadShell: Effect.fn("OrchestratorV2.getThreadShell")(function (threadId) {
       return projectionStore

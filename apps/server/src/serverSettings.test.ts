@@ -1,3 +1,6 @@
+import { enrollCaptain } from "./orchestration-v2/CaptainEnrollment.ts";
+import { handOffCaptain, PILOT_OFF } from "@t3tools/contracts/threadTags";
+import { live, transaction } from "./orchestration-v2/CaptainPolicy.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -9,6 +12,8 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
+  applyServerSettingsWirePatch,
+  diffServerSettingsWire,
   ServerSettings,
   ServerSettingsPatch,
   UsageLimitSourceConfig,
@@ -112,6 +117,88 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("publishes live settled captain work without persisting it or using active slots", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      yield* fs.writeFileString(config.environmentIdPath, "local");
+      const roster = Array.from({ length: 100 }, (_, i) => ({
+        name: "planner-" + i,
+        captain: "thread-" + i,
+        project: "project",
+      }));
+      const pilot = {
+        ...PILOT_OFF,
+        mode: "active" as const,
+        mailbox: true,
+        automatic: true,
+        roster,
+      };
+      yield* service.updateSettings({ captainPilot: pilot });
+      const add = enrollCaptain("extra", "project", "extra", service);
+      yield* Effect.flip(add);
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id,project_id,title,default_provider,provider_instance_id,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES ('thread-0','project','Old','codex','codex','auto','default','2026','2026','{"title":"Old","settledAt":"2026"}'),
+               ('worker','elsewhere','Work','codex','codex','auto','default','2026','2026','{"captainId":"thread-0","tags":["captain:return"]}')`;
+      const added = yield* add;
+      assert.equal(added?.pilot.roster.length, 101);
+      assert.equal((yield* add)?.name, "extra");
+      const policy = live(added!.pilot, service.captainDatabase)!;
+      transaction(policy, (db) => {
+        db.exec(`INSERT INTO planner_note VALUES(1,'sender','project','run','note','planner-0','hello');
+          INSERT INTO mail(id,recipient,kind,posted,state,available) VALUES('note/1','planner-0','note',0,'open',0)`);
+      });
+      const changes = yield* service.subscribeChanges;
+      yield* service.refreshCaptainWork!;
+      const broadcast = Option.getOrThrow(yield* Stream.runHead(changes));
+      const summary = applyServerSettingsWirePatch(
+        DEFAULT_SERVER_SETTINGS,
+        diffServerSettingsWire(DEFAULT_SERVER_SETTINGS, broadcast),
+      ).settledCaptains;
+      assert.deepEqual(summary, [
+        { captain: "thread-0", title: "Old", workers: 1, mail: 1, linked: 0, requests: 0 },
+      ]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.settledAt','2026') WHERE thread_id='worker'`;
+      yield* service.refreshCaptainWork!;
+      assert.deepEqual((yield* service.getSettings).settledCaptains, [
+        { ...summary![0]!, workers: 0 },
+      ]);
+      transaction(policy, (db) => db.exec("UPDATE mail SET state='archived'"));
+      yield* service.refreshCaptainWork!;
+      assert.deepEqual((yield* service.getSettings).settledCaptains, [
+        { ...summary![0]!, workers: 0, mail: 0 },
+      ]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_remove(payload_json,'$.settledAt') WHERE thread_id='thread-0'`;
+      yield* service.refreshCaptainWork!;
+      const reopened = yield* service.getSettings;
+      assert.isUndefined(
+        applyServerSettingsWirePatch(broadcast, diffServerSettingsWire(broadcast, reopened))
+          .settledCaptains,
+      );
+      const saved = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.deepEqual(saved.captainPilot.roster[0], roster[0]);
+      assert.isUndefined(saved.settledCaptains);
+      // Reopening retains the original binding. A transferred thread cannot reclaim it.
+      assert.equal(
+        (yield* enrollCaptain("thread-0", "project", "fresh", service))?.name,
+        "planner-0",
+      );
+      const transferred = handOffCaptain(saved.captainPilot, "thread-0", "extra")!;
+      yield* service.updateSettings({ captainPilot: transferred });
+      for (const mode of ["off", "observe"] as const) {
+        yield* service.updateSettings({ captainPilot: { ...transferred, mode } });
+        yield* Effect.flip(
+          service.updateSettings({ captainPilot: { ...saved.captainPilot, mode } }),
+        );
+        yield* service.updateSettings({ captainPilot: transferred });
+        assert.isUndefined(yield* enrollCaptain("thread-0", "project", "fresh", service));
+      }
+    }).pipe(Effect.scoped, Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and revokes one Codex tool approval without losing another", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

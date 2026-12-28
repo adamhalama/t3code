@@ -513,7 +513,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 return leaveNote(p, scope.environmentId, caller, recipient, input, now);
               if (!registered) return { noteRecipients };
               const result = mail(p, scope.environmentId, caller, input, now, worker);
-              return input.action === "directory" ? { ...result, noteRecipients } : result;
+              if (
+                input.action !== "directory" ||
+                !("captains" in result) ||
+                !Array.isArray(result.captains) ||
+                !Array.isArray(result.topics)
+              )
+                return result;
+              const visible = new Set([result.you, ...noteRecipients.map((r) => r.lead)]);
+              const settled = (current.settledCaptains ?? []).flatMap((row) => {
+                if (!row.workers && !row.linked && !row.mail && !row.requests) return [];
+                const owner = p.pilot.roster.find((r) => r.captain === row.captain);
+                if (!owner || visible.has(owner.name)) return [];
+                visible.add(owner.name);
+                return [{ ...row, lead: owner.name }];
+              });
+              return {
+                ...result,
+                captains: result.captains.filter((name) => visible.has(name)),
+                topics: result.topics.filter(
+                  (t) => t.name !== t.owner || visible.has(String(t.owner)),
+                ),
+                settled,
+                noteRecipients,
+              };
             },
             catch: (error) =>
               new OrchestratorMcpFailure({

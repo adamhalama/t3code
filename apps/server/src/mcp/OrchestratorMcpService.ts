@@ -4275,6 +4275,16 @@ const make = Effect.gen(function* () {
         )
           return yield* failure("capability_denied", "A live link and mailbox are required.");
         const cursor = input.cursor ?? 0;
+        // fork: include worker state even when there are no terminal runs.
+        const captainWorkers = threadManagement.getLinkedCaptainWorkers
+          ? yield* threadManagement
+              .getLinkedCaptainWorkers(scope.client.sessionId, input.captainResultsFor, cursor)
+              .pipe(
+                Effect.mapError(() =>
+                  failure("orchestration_error", "Could not read linked workers."),
+                ),
+              )
+          : [];
         const captainResults = yield* threadManagement
           .getLinkedCaptainResults(scope.client.sessionId, input.captainResultsFor, cursor)
           .pipe(
@@ -4285,8 +4295,10 @@ const make = Effect.gen(function* () {
           currentThreadId: null,
           threads: [],
           captainResults,
-          nextCursor: captainResults.length === 100 ? cursor + 100 : null,
-          total: cursor + captainResults.length,
+          captainWorkers,
+          nextCursor:
+            captainResults.length === 100 || captainWorkers.length === 100 ? cursor + 100 : null,
+          total: cursor + Math.max(captainResults.length, captainWorkers.length),
         };
       }
       const projectId = input.allProjects

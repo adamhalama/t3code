@@ -1,4 +1,6 @@
-import { validActiveRosterChange } from "@t3tools/contracts/threadTags";
+import { readCaptainWork, settledPlanners } from "./orchestration-v2/CaptainWork.ts";
+import * as DateTime from "effect/DateTime";
+import { ACTIVE_CAPTAIN_LIMIT, validActiveRosterChange } from "@t3tools/contracts/threadTags";
 import * as Captain from "./orchestration-v2/CaptainPolicy.ts";
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -408,6 +410,7 @@ export class ServerSettingsService extends Context.Service<
     /** The administrator's policy as clients see it; absent when unmanaged. */
     readonly managedPolicy?: ManagedPolicySummary | undefined;
     readonly captainDatabase?: string;
+    readonly refreshCaptainWork?: Effect.Effect<void>;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
@@ -1206,8 +1209,16 @@ const make = Effect.gen(function* () {
   const watcherScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
+  // fork: publish counts through the existing settings stream, outside the persisted snapshot.
+  let settledCaptains: ServerSettings["settledCaptains"];
+  const withCaptainWork = (settings: ServerSettings): ServerSettings =>
+    settings.captainPilot.mode === "active" &&
+    settings.captainPilot.mailbox &&
+    settledCaptains?.length
+      ? { ...settings, settledCaptains }
+      : settings;
   const emitChange = (settings: ServerSettings) =>
-    PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
+    PubSub.publish(changesPubSub, withCaptainWork(settings)).pipe(Effect.asVoid);
 
   const readConfigExists = fs.exists(settingsPath).pipe(
     Effect.mapError(
@@ -1824,18 +1835,37 @@ const make = Effect.gen(function* () {
           });
         }
         // fork: reject a recycled name or thread before enabling its routing. Always allow Off.
-        if (patch.captainPilot && vettedProviders.settings.captainPilot.mode === "active") {
+        if (patch.captainPilot) {
           const pilot = vettedProviders.settings.captainPilot;
-          if (
-            current.captainPilot.mode === "active" &&
-            !validActiveRosterChange(current.captainPilot, pilot)
-          )
+          if (!validActiveRosterChange(current.captainPilot, pilot))
             return yield* new ServerSettingsError({
               settingsPath,
               operation: "write-file",
-              cause: "Roster changed. Refresh or switch to Observe first.",
+              cause: "Roster changed. Refresh and keep transferred responsibilities together.",
             });
-          if (pilot.roster.length || !pilot.automatic || !pilot.mailbox)
+          // fork: count actual active slots under the same lock as registration.
+          const registered = new Set(current.captainPilot.roster.map((old) => old.captain));
+          if (
+            pilot.roster.length > ACTIVE_CAPTAIN_LIMIT &&
+            pilot.roster.some((row) => !registered.has(row.captain))
+          ) {
+            const settled = yield* settledPlanners(sql, pilot).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ServerSettingsError({ settingsPath, operation: "write-file", cause }),
+              ),
+            );
+            if (pilot.roster.length - settled.length > ACTIVE_CAPTAIN_LIMIT)
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "write-file",
+                cause: "Active captain roster is full.",
+              });
+          }
+          if (
+            pilot.mode === "active" &&
+            (pilot.roster.length || !pilot.automatic || !pilot.mailbox)
+          )
             yield* Effect.try({
               try: () => {
                 const policy = Captain.live(
@@ -1885,12 +1915,43 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
         yield* emitChange(resolved);
-        return resolved;
+        return withCaptainWork(resolved);
       }),
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+    writeSemaphore.withPermits(1)(
+      getMaterializedSettings.pipe(Effect.map(withCaptainWork), Effect.flatMap(use)),
+    );
+
+  const workSemaphore = yield* Semaphore.make(1);
+  const refreshCaptainWork = Effect.gen(function* () {
+    const settings = yield* getMaterializedSettings;
+    const pilot = settings.captainPilot;
+    const policy = pilot.mailbox
+      ? Captain.live(pilot, settingsPath + ".captains.sqlite")
+      : undefined;
+    if (!policy && !settledCaptains?.length) return;
+    const next = policy
+      ? yield* readCaptainWork(sql, policy, DateTime.toEpochMillis(yield* DateTime.now) / 1000)
+      : [];
+    if (Equal.equals(next, settledCaptains ?? [])) return;
+    yield* writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* getMaterializedSettings;
+        if (!Equal.equals(current.captainPilot, pilot)) return;
+        settledCaptains = next;
+        yield* emitChange(current);
+      }),
+    );
+  }).pipe(
+    workSemaphore.withPermits(1),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.logWarning("Could not refresh settled captains. Keeping previous counts."),
+    ),
+  );
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
@@ -2046,7 +2107,8 @@ const make = Effect.gen(function* () {
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
-    getSettings: getMaterializedSettings,
+    refreshCaptainWork,
+    getSettings: getMaterializedSettings.pipe(Effect.map(withCaptainWork)),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,

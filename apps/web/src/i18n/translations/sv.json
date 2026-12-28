@@ -1,4 +1,12 @@
 {
+  "ddbe8cddaa4d1b8a": ["Arbetare ", ["count"]],
+  "4893e74e12a1b947": ["Länkade arbetare ", ["count"]],
+  "95dd68aba3963cc3": ["Väntande meddelanden ", ["count"]],
+  "dcb82ca5b1ee668c": ["Öppna förfrågningar ", ["count"]],
+  "3d1c38518a3164c0": ["Avslutad planerare · ", ["title"]],
+  "8e4718c779c60cce": "Avslutad",
+  "365ebec7515207e4": "Lämna över arbetet eller öppna planeraren igen för att slutföra det.",
+  "d61dc74d2f106aad": "Registrera en planerare när det första meddelandet börjar med $planner eller /planner eller när den startar en arbetare. Befintliga tilldelningar kvarstår när du stänger av funktionen.",
   "95a9be30ce99ad34": "Flytta mina aktiva trådar till Arbetar",
   "a8ed904ca46aca3f": "Dina trådar",
   "82d5afc9f39752f8": "Trådar du startar syns tills du avslutar dem. Aktivera för att flytta dem till Arbetar bara under en körning.",

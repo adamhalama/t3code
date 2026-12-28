@@ -131,17 +131,15 @@ export function transaction<T>(p: Policy, body: (db: NodeSqlite.DatabaseSync) =>
   bootstrap(db, p.pilot, p.env);
   // Check the entire pinned roster in the same snapshot as the decision.
   const rows = db.prepare("SELECT name,project,tid FROM captain").all();
-  const names = new Set(rows.map((r) => String(r.name).toLowerCase()));
+  const names = new Map(rows.map((r) => [String(r.name).toLowerCase(), r]));
   requirePolicy(
     rows.length > 0 &&
       names.size === rows.length &&
       p.pilot.roster.every((c) =>
-        [c, ...(c.predecessors ?? [])].every((identity) =>
-          rows.some(
-            (r) =>
-              r.name === identity.name && r.project === c.project && r.tid === identity.captain,
-          ),
-        ),
+        [c, ...(c.predecessors ?? [])].every((identity) => {
+          const r = names.get(identity.name);
+          return r?.name === identity.name && r.project === c.project && r.tid === identity.captain;
+        }),
       ) &&
       db.prepare("SELECT environment FROM binding").get()?.environment === p.env,
     "roster or environment changed.",

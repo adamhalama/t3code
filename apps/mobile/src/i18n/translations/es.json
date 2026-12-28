@@ -1,4 +1,9 @@
 {
+  "ddbe8cddaa4d1b8a": ["Agentes ", ["count"]],
+  "4893e74e12a1b947": ["Agentes vinculados ", ["count"]],
+  "95dd68aba3963cc3": ["Correo pendiente ", ["count"]],
+  "dcb82ca5b1ee668c": ["Solicitudes abiertas ", ["count"]],
+  "3d1c38518a3164c0": ["Planificador cerrado · ", ["title"]],
   "95a9be30ce99ad34": "Mover mis hilos activos a En curso",
   "7cd5703aefdb94f3": "Mover los planificadores activos a En curso",
   "50b334d6f70f8d11": "Audio original",

@@ -569,6 +569,7 @@ export interface ThreadManagementServiceShape {
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>,
     Orchestrator.OrchestratorV2Error
   >;
+  readonly getLinkedCaptainWorkers?: Orchestrator.OrchestratorV2["Service"]["getLinkedCaptainWorkers"];
   readonly getLinkedCaptainResults?: Orchestrator.OrchestratorV2["Service"]["getLinkedCaptainResults"];
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
@@ -2719,6 +2720,7 @@ const make = Effect.gen(function* () {
     listActiveThreadPage: orchestrator.listActiveThreadPage,
     listOlderSettledThreads: orchestrator.listOlderSettledThreads,
     readShellSnapshot: orchestrator.readShellSnapshot,
+    getLinkedCaptainWorkers: orchestrator.getLinkedCaptainWorkers,
     getLinkedCaptainResults: orchestrator.getLinkedCaptainResults,
     getThreadShell: orchestrator.getThreadShell,
     findAppOwnedTaskThreadId: orchestrator.findAppOwnedTaskThreadId,

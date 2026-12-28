@@ -1,4 +1,5 @@
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
@@ -45,7 +46,7 @@ export const MailInput = Schema.Struct({
 });
 type Input = typeof MailInput.Type;
 
-export function localMailboxThread(thread: OrchestrationV2ThreadShell) {
+export function localMailboxThread(thread: OrchestrationV2ThreadShell | OrchestrationV2AppThread) {
   return (
     !thread.lineage.parentThreadId &&
     !thread.lineage.relationshipToParent &&
@@ -57,6 +58,7 @@ export function localMailboxThread(thread: OrchestrationV2ThreadShell) {
     !thread.archivedAt &&
     !thread.deletedAt &&
     !thread.settledAt &&
+    thread.settledOverride !== "settled" &&
     thread.handoff?.state !== "departing" &&
     thread.handoff?.state !== "departed"
   );
@@ -588,7 +590,9 @@ export function mail(
 export type WorkerResult = { worker: string; captain: string; run: string; status: string };
 export function deliverWorkerResults(
   p: Policy,
-  results: readonly (WorkerResult & { remote?: { environment: string; ticket: string } })[],
+  results: readonly ((WorkerResult | { worker: string; captain: string; closed: 0 | 1 }) & {
+    remote?: { environment: string; ticket: string; pairedAt: string };
+  })[],
   now: number,
 ) {
   if (!p.pilot.mailbox || p.pilot.mode !== "active" || !results.length) return;
@@ -601,18 +605,29 @@ export function deliverWorkerResults(
       if (!row || (!result.remote && row.captain === result.worker)) continue;
       let worker = result.worker;
       if (result.remote) {
-        const { environment, ticket } = result.remote;
+        const { environment, ticket, pairedAt } = result.remote;
         // Never accept a peer's choice of recipient. Bind a launch ticket to its first worker.
         if (
           !db
             .prepare(
-              "UPDATE OR IGNORE linked_launch SET worker=? WHERE environment=? AND ticket=? AND captain=? AND (worker IS NULL OR worker=?)",
+              "UPDATE OR IGNORE linked_launch SET worker=? WHERE environment=? AND ticket=? AND captain=? AND (worker IS NULL OR worker=?) AND paired_at=?",
             )
-            .run(worker, environment, ticket, result.captain, worker).changes
+            .run(worker, environment, ticket, result.captain, worker, pairedAt).changes
         )
           continue;
+        if ("closed" in result) {
+          if (result.closed)
+            db.prepare("INSERT OR IGNORE INTO linked_closed VALUES(?,?)").run(environment, ticket);
+          else
+            db.prepare("DELETE FROM linked_closed WHERE environment=? AND ticket=?").run(
+              environment,
+              ticket,
+            );
+          continue;
+        }
         worker = "linked:" + environment.length + ":" + environment + ":" + worker;
       }
+      if (!("run" in result)) continue;
       const key = "worker:" + worker.length + ":" + worker + ":" + result.run;
       if (!insert.run(key, row.name, worker, result.run, result.status).changes) continue;
       if (result.remote)

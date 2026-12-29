@@ -57,7 +57,7 @@ export function isPersonalThread(thread: Input) {
 }
 
 export function captainPlacement(thread: Input): {
-  section: "attention" | "inspect" | "personal" | "managed";
+  section: "attention" | "inspect" | "personal" | "managed" | "unassigned";
   reason: string;
 } {
   const attention = (reason: string) => ({ section: "attention" as const, reason });
@@ -110,8 +110,7 @@ export function captainPlacement(thread: Input): {
   if (isCaptainAudit(thread.source)) return { section: "personal", reason: "Weekly audit" };
   if (isPersonalThread(thread)) return { section: "personal", reason: "Started by you" };
   if (thread.settledOverride === "active") return { section: "inspect", reason: "Kept active" };
-  if (thread.captainView === QUIET_VIEW)
-    return { section: "managed", reason: "Quiet · unassigned" };
+  if (thread.captainView === QUIET_VIEW) return { section: "unassigned", reason: QUIET_VIEW };
   if (thread.captainView && thread.isCaptain && !owner)
     return { section: "managed", reason: thread.captainView };
   if (!valid) return { section: "inspect", reason: owner ? "Check ownership" : "Unassigned" };
@@ -240,6 +239,12 @@ function issueLabel(kind: CaptainIssueKind, resolve: M) {
       return resolve(msg`Finished worker open over a day`);
     case "missing-owner":
       return resolve(msg`Worker without a planner`);
+    case "unassigned":
+      return resolve(msg`Unassigned worker`);
+    case "failed-ci":
+      return resolve(msg`Pull request checks failed`);
+    case "settled-open-pr":
+      return resolve(msg`Settled thread with an open pull request`);
     case "offline":
       return resolve(msg`Linked results overdue`);
     case "unavailable":

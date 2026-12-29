@@ -1815,6 +1815,7 @@ describe("captain attention sidebar", () => {
       "t3code:sidebar:move-running-planners",
       "t3code:sidebar:move-running-personal",
       "t3code:sidebar:managed-expanded",
+      "t3code:sidebar:unassigned-expanded",
       "t3code:sidebar:working-expanded",
       "t3code:sidebar:snoozed-expanded",
       "t3code:sidebar:settled-expanded",
@@ -2039,6 +2040,58 @@ describe("captain attention sidebar", () => {
     await expect.element(managedToggle).toHaveAttribute("aria-expanded", "true");
     await expect.element(screen.getByText("Quiet worker thread")).toBeVisible();
     expect(reasonText("managed-2")).toBe("coder");
+
+    // Working takes running agents out of this shelf, so its heading carries the live dot.
+    const liveWorker = {
+      ...taggedThread("live-worker", "Busy worker thread", ["owner:coder"]),
+      runtime: runningPlanner.runtime,
+    };
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, liveWorker]);
+    await screen.rerender(ui());
+    await expect.element(workingHeader).toBeVisible();
+    expect(workingHeader.element().querySelector('[data-activity="live"]')).not.toBeNull();
+    const activityOf = (id: string) =>
+      screen.container
+        .querySelector(`[data-thread-item$="${id}"] [data-activity]`)
+        ?.getAttribute("data-activity");
+    expect(activityOf("managed-2")).toBe("idle");
+    // With Working off they stay, and an unowned row spends its width on the title.
+    const unowned = {
+      ...liveWorker,
+      id: ThreadId.make("unowned-worker"),
+      title: "Unowned worker thread",
+      captainView: "Unassigned",
+      source: { ...liveWorker.source, createdBy: "agent" as const, tags: [] },
+    };
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, liveWorker, unowned]);
+    await screen.rerender(ui());
+    await expect
+      .element(screen.getByRole("button", { name: /^Busy worker thread, Running, coder/ }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^Quiet worker thread, Idle, coder/ }))
+      .toBeVisible();
+    expect(activityOf("live-worker")).toBe("live");
+    expect(reasonText("live-worker")).toBe("coder");
+    const unassignedToggle = screen.getByTestId("sidebar-unassigned-shelf-toggle");
+    await expect.element(unassignedToggle).toHaveAttribute("aria-expanded", "false");
+    expect(unassignedToggle.element().textContent).toContain("Unassigned");
+    expect(unassignedToggle.element().textContent).toContain("1");
+    expect(unassignedToggle.element().querySelector('[data-activity="live"]')).not.toBeNull();
+    expect(managedToggle.element().textContent).toContain("3");
+    expect(activityOf("unowned-worker")).toBeUndefined();
+    await userEvent.click(unassignedToggle);
+    await expect.element(managedToggle).toHaveAttribute("aria-expanded", "true");
+    expect(activityOf("unowned-worker")).toBe("live");
+    await expect
+      .element(screen.getByRole("button", { name: /^Unowned worker thread, Running, Unassigned/ }))
+      .toBeVisible();
+    expect(reasonText("unowned-worker")).toBeUndefined();
+    expect(managedToggle.element().querySelector('[data-activity="live"]')).not.toBeNull();
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    vi.mocked(useQuietThreadShells).mockReturnValue(fixtures);
+    await screen.rerender(ui());
 
     const managedGroupHeading = screen.container.querySelector<HTMLButtonElement>(
       'button[data-sidebar-row="group:managed:captain-group"]',

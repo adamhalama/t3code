@@ -216,7 +216,7 @@ import {
 import { useBottomInset, useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
-type ShelfKind = "working" | "snoozed" | "settled";
+type ShelfKind = "unassigned" | "managed" | "working" | "snoozed" | "settled";
 
 const SELECTION_DISMISS_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "back",
@@ -261,6 +261,7 @@ type Rows = {
   };
   shelf: {
     readonly kind: ShelfKind;
+    readonly activity: string | null;
     readonly count: number;
     readonly expanded: boolean;
     readonly onToggle: () => void;
@@ -411,6 +412,7 @@ const chatRenderers: ListRenderers<Rows> = {
   shelf: ({ item }) => (
     <ShelfHeader
       kind={item.data.kind}
+      activity={item.data.activity}
       count={item.data.count}
       expanded={item.data.expanded}
       onToggle={item.data.onToggle}
@@ -566,6 +568,7 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
+    left.data.activity === right.data.activity &&
     left.data.count === right.data.count &&
     left.data.expanded === right.data.expanded &&
     left.data.sidebarPane === right.data.sidebarPane,
@@ -1091,6 +1094,8 @@ function ChatsContent() {
     pendingOrder,
     layoutTime,
   ]);
+  const [managedExpanded, setManagedExpanded] = useState(false);
+  const [unassignedExpanded, setUnassignedExpanded] = useState(false);
   const {
     threadListWorkingShelfExpanded: workingShelfExpanded,
     threadListSnoozedShelfExpanded: snoozedShelfExpanded,
@@ -1150,6 +1155,8 @@ function ChatsContent() {
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded,
+        managedExpanded,
+        unassignedExpanded,
         projectFolders,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
@@ -1174,6 +1181,8 @@ function ChatsContent() {
       layoutTime,
       workingShelfEnabled,
       workingShelfExpanded,
+      managedExpanded,
+      unassignedExpanded,
       projectFolders,
       inbox,
       snoozedShelfExpanded,
@@ -1208,8 +1217,14 @@ function ChatsContent() {
         items: layout.items,
         pendingTasks,
         projectFolders: layout.projectFolders,
+        managedThreads: layout.managedThreads ?? [],
+        managedHeaderIndex: layout.managedHeaderIndex ?? null,
+        unassignedThreads: layout.unassignedThreads ?? [],
+        unassignedHeaderIndex: layout.unassignedHeaderIndex ?? null,
         workingCount: layout.workingCount,
         workingShelfExpanded,
+        managedExpanded,
+        unassignedExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
         snoozedCount: layout.snoozedCount,
         snoozedShelfExpanded,
@@ -1226,6 +1241,8 @@ function ChatsContent() {
       layout,
       pendingTasks,
       workingShelfExpanded,
+      managedExpanded,
+      unassignedExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
       snoozeLabelNow,
@@ -1482,6 +1499,8 @@ function ChatsContent() {
     ],
   );
   const toggleShelf = useCallback((kind: ShelfKind) => {
+    if (kind === "managed") return setManagedExpanded((v) => !v);
+    if (kind === "unassigned") return setUnassignedExpanded((v) => !v);
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
@@ -1570,7 +1589,11 @@ function ChatsContent() {
   // avoiding re-renders at cold launch and on every navigation-bar collapse frame while scrolling.
   const mightFitShelves =
     items.length * SHELF_MIN_HEIGHT < height &&
-    (layout.workingCount > 0 || layout.snoozedCount > 0 || layout.settledCount > 0);
+    (layout.workingCount > 0 ||
+      (layout.unassignedCount ?? 0) > 0 ||
+      (layout.managedCount ?? 0) > 0 ||
+      layout.snoozedCount > 0 ||
+      layout.settledCount > 0);
   const topInset = useSafeArea(
     ...(Platform.OS === "ios" && mightFitShelves ? ["top" as const] : []),
   ).top;
@@ -1624,7 +1647,7 @@ function ChatsContent() {
             olderSettledScopes,
             hidden,
             threads,
-            layout.managedThreads,
+            [...(layout.unassignedThreads ?? []), ...(layout.managedThreads ?? [])],
             [...connectedEnvironmentIds],
           ),
     [
@@ -1635,6 +1658,7 @@ function ChatsContent() {
       olderSettledScopes,
       hidden,
       threads,
+      layout.unassignedThreads,
       layout.managedThreads,
       connectedEnvironmentIds,
     ],
@@ -1780,17 +1804,20 @@ function ChatsContent() {
         });
       } else {
         const kind: ShelfKind =
-          entry.type === "list-working-shelf"
-            ? "working"
-            : entry.type === "list-snoozed-shelf"
-              ? "snoozed"
-              : "settled";
+          entry.type === "list-worker-shelf"
+            ? entry.shelf
+            : entry.type === "list-working-shelf"
+              ? "working"
+              : entry.type === "list-snoozed-shelf"
+                ? "snoozed"
+                : "settled";
         listRows.push({
           type: "shelf",
           key: entry.key,
           data: {
             kind,
             count: entry.count,
+            activity: entry.type === "list-worker-shelf" ? entry.activity : null,
             expanded: entry.expanded,
             onToggle: () => toggleShelf(kind),
             sidebarPane: inSidebar,

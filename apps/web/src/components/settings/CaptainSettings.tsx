@@ -353,8 +353,9 @@ function CaptainControls({ environment }: { environment: EnvironmentId }) {
             <T>
               <Var>{preview.filter((t) => t.section === "managed" && t.planner).length}</Var>{" "}
               planners ·{" "}
-              <Var>{preview.filter((t) => t.section === "managed" && !t.planner).length}</Var> quiet
-              ·{" "}
+              <Var>{preview.filter((t) => t.section === "managed" && !t.planner).length}</Var>{" "}
+              managed · <Var>{preview.filter((t) => t.section === "unassigned").length}</Var>{" "}
+              unassigned ·{" "}
               <Var>
                 {preview.filter((t) => t.section === "attention" || t.section === "inspect").length}
               </Var>{" "}
@@ -382,8 +383,10 @@ function CaptainControls({ environment }: { environment: EnvironmentId }) {
                                 ? gt({ context: "sidebar section" })`Your threads`
                                 : row.planner
                                   ? gt`Planners`
-                                  : gt`Quiet`}{" "}
-                    · {row.reason}
+                                  : row.section === "unassigned"
+                                    ? gt({ context: "sidebar section" })`Unassigned`
+                                    : gt({ context: "sidebar section" })`Agent-managed`}
+                    {row.section === "unassigned" ? null : <> · {row.reason}</>}
                   </span>
                   {row.run && !row.running && (
                     <select

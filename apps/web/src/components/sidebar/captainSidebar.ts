@@ -12,6 +12,7 @@ export interface CaptainActivePartition<T extends EnvironmentThreadShell> {
   readonly inspectThreads: readonly T[];
   readonly personalThreads: readonly T[];
   readonly plannerThreads: readonly T[];
+  readonly unassignedThreads: readonly T[];
   readonly managedThreads: readonly T[];
   readonly reasonByThreadKey: ReadonlyMap<string, string>;
   readonly sectionByThreadKey: ReadonlyMap<string, CaptainPlacementSection>;
@@ -29,6 +30,7 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
   const inspect: T[] = [];
   const personal: T[] = [];
   const planners: T[] = [];
+  const unassigned: T[] = [];
   const managed: T[] = [];
   const reasonByThreadKey = new Map<string, string>();
   const sectionByThreadKey = new Map<string, CaptainPlacementSection>();
@@ -52,6 +54,9 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
       case "personal":
         personal.push(thread);
         break;
+      case "unassigned":
+        unassigned.push(thread);
+        break;
       case "managed":
         if (thread.isCaptain) planners.push(thread);
         else managed.push(thread);
@@ -64,6 +69,7 @@ export function partitionActiveThreadsByCaptain<T extends EnvironmentThreadShell
     inspectThreads: adjacentGroupMembers(inspect, true),
     personalThreads: adjacentGroupMembers(personal, true),
     plannerThreads: adjacentGroupMembers(planners, true),
+    unassignedThreads: adjacentGroupMembers(unassigned, true),
     managedThreads: adjacentGroupMembers(managed, true),
     reasonByThreadKey,
     sectionByThreadKey,
@@ -154,7 +160,11 @@ export function resolveCaptainRowReason(input: {
     };
   }
 
-  if (input.section === "managed" || input.section === "planners") {
+  if (
+    input.section === "managed" ||
+    input.section === "unassigned" ||
+    input.section === "planners"
+  ) {
     return {
       label: reason,
       icon: null,

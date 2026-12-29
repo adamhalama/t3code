@@ -81,7 +81,7 @@ export const placementReport = Effect.fn("Captain.placementReport")(function* (
 ) {
   const { thread, section, reason } = feedback;
   if (
-    !/^(active|attention|pinned|inspect|personal|planners?|working|managed|snoozed|settled|search|archived|other)$/u.test(
+    !/^(active|attention|pinned|inspect|personal|planners?|working|managed|unassigned|snoozed|settled|search|archived|other)$/u.test(
       section,
     ) ||
     !/^(personal|planner|audit|orphan|worker|linked|unassigned)$/u.test(reason)

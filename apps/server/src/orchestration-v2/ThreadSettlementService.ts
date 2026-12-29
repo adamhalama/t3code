@@ -567,6 +567,8 @@ export const make = Effect.gen(function* () {
   // its thread then or never, so a guard lifted later or a restart does not settle it.
   const completedRunIds = new Map<ThreadId, RunId>();
 
+  // Full and targeted sweeps must commit check observations in read order.
+  const captainDelivery = yield* Semaphore.make(1);
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
@@ -586,12 +588,27 @@ export const make = Effect.gen(function* () {
       settings.captainPilot.mailbox &&
       projections.getCaptainResults
     ) {
-      const results = yield* projections.getCaptainResults(threadId);
-      if (results.length) {
-        const policy = Captain.live(settings.captainPilot, settingsService.captainDatabase);
-        if (policy)
-          deliverWorkerResults(policy, results, DateTime.toEpochMillis(yield* DateTime.now) / 1000);
-      }
+      const getResults = projections.getCaptainResults;
+      yield* captainDelivery.withPermits(1)(
+        Effect.gen(function* () {
+          const results = yield* getResults(threadId);
+          const checks = projections.getCaptainChecks
+            ? yield* projections.getCaptainChecks(threadId)
+            : [];
+          if (results.length || checks.length) {
+            const policy = Captain.live(
+              (yield* settingsService.getSettings).captainPilot,
+              settingsService.captainDatabase,
+            );
+            if (policy)
+              deliverWorkerResults(
+                policy,
+                [...results, ...checks],
+                DateTime.toEpochMillis(yield* DateTime.now) / 1000,
+              );
+          }
+        }),
+      );
     }
     if (threadId === undefined && settingsService.refreshCaptainWork)
       yield* settingsService.refreshCaptainWork;

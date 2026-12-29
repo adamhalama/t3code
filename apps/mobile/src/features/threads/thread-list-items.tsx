@@ -493,6 +493,7 @@ const ThreadListSectionDivider = memo(function ThreadListSectionDivider(props: {
 });
 
 type ThreadListShelfHeaderProps = {
+  readonly activity?: string | null;
   readonly count: number;
   readonly disabled?: boolean;
   readonly expanded: boolean;
@@ -503,6 +504,12 @@ type ThreadListShelfHeaderProps = {
 const TRIAGE_MENU_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
 
 const SHELF_COPY = {
+  unassigned: {
+    label: msg({ context: "thread list section" })`Unassigned`,
+    count: ({ count }: { count: number }) => msg`Unassigned threads · ${{ count }}`,
+    collapse: msg("Collapse unassigned threads"),
+    expand: msg("Expand unassigned threads"),
+  },
   managed: {
     label: msg({ context: "thread list section" })`Agent-managed`,
     count: ({ count }: { count: number }) => msg`Agent-managed threads · ${{ count }}`,
@@ -555,12 +562,14 @@ function ThreadListShelfHeader(
 ) {
   const m = useMessages();
   const copy = SHELF_COPY[props.kind];
+  const count = m(copy.count({ count: props.count }));
+  const activity = props.expanded ? null : props.activity;
   const sidebarPane = props.pane === "sidebar";
   const textToneClassName = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
   return (
     <Pressable
       accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
-      accessibilityLabel={m(copy.count({ count: props.count }))}
+      accessibilityLabel={activity ? `${count}, ${activity}` : count}
       accessibilityRole="button"
       accessibilityState={{
         disabled: props.disabled,
@@ -577,6 +586,7 @@ function ThreadListShelfHeader(
       >
         {m(copy.label)}
       </Text>
+      {activity ? <Text className={cn("text-xs", textToneClassName)}>{activity}</Text> : null}
       <Text className={cn("shrink-0 text-xs tabular-nums", textToneClassName)}>{props.count}</Text>
       <SymbolView
         name="chevron.down"
@@ -591,8 +601,10 @@ function ThreadListShelfHeader(
   );
 }
 
-export function ThreadListManagedShelfHeader(props: ThreadListShelfHeaderProps) {
-  return <ThreadListShelfHeader {...props} kind="managed" />;
+export function ThreadListWorkerShelfHeader(
+  props: ThreadListShelfHeaderProps & { readonly kind: "unassigned" | "managed" },
+) {
+  return <ThreadListShelfHeader {...props} />;
 }
 
 export const ThreadListWorkingShelfHeader = memo(function ThreadListWorkingShelfHeader(
@@ -1826,7 +1838,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
-  const canUnsettle = variant === "slim";
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
@@ -1837,12 +1848,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
   const swipeActions = resolveThreadListSwipeActions({
-    variant,
+    displaySection: props.displaySection,
+    settledOverride: thread.settledOverride,
     settlementSupported: props.settlementSupported,
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
   });
+  const canUnsettle = swipeActions.primary === "unsettle";
   // List minute ticks skip unchanged rows, so a touch or swipe brings the snooze times up to date.
   const [touchedSnoozeMinute, setTouchedSnoozeMinute] = useState<string | null>(null);
   const listSnoozeMinute = props.snoozePresetMinute;

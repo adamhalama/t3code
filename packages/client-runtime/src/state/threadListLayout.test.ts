@@ -28,6 +28,7 @@ import {
   resolveOlderSettledScopes,
   resolveThreadGroupHeadingAction,
   resolveThreadSwipeButtons,
+  resolveThreadListSwipeActions,
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
@@ -353,10 +354,67 @@ describe("planner visibility", () => {
       isCaptain: false,
       source: { ...finished.source, tags: ["owner:review"] },
     };
-    const threads = [running, finished, worker];
+    const unassigned = {
+      ...worker,
+      id: ThreadId.make("unassigned-worker"),
+      captainView: "Unassigned",
+      source: { ...worker.source, tags: [], createdBy: "agent" as const },
+    };
+    const threads = [running, finished, worker, unassigned];
     const layout = buildThreadListItems({ ...input, threads });
     expect(layout.managedCount).toBe(1);
     expect(layout.managedThreads).toEqual([worker]);
+    expect(layout.unassignedThreads).toEqual([unassigned]);
+    expect(layout.unassignedCount).toBe(1);
+    const split = buildThreadListItems({
+      ...input,
+      threads: [worker, unassigned],
+      unassignedExpanded: true,
+    });
+    const shelves = buildThreadListRowItems({
+      ...split,
+      pendingTasks: [],
+      unassignedExpanded: true,
+    });
+    expect(shelves.map((s) => (s.type === "list-thread" ? s.item.displaySection : s.key))).toEqual([
+      "list-unassigned-shelf",
+      "unassigned",
+      "list-managed-shelf",
+    ]);
+    const action = (
+      displaySection: ThreadListItem["displaySection"],
+      settledOverride: "settled" | null,
+    ) =>
+      resolveThreadListSwipeActions({
+        displaySection,
+        settledOverride,
+        settlementSupported: true,
+        snoozeSupported: false,
+        snoozable: false,
+      }).primary;
+    expect(action("managed", null)).toBe("settle");
+    expect(action("unassigned", null)).toBe("settle");
+    expect(action("search", "settled")).toBe("unsettle");
+    expect(action("settled", "settled")).toBe("unsettle");
+    const headers = (runtime: EnvironmentThreadShell["runtime"]) =>
+      buildThreadListRowItems({
+        ...buildThreadListItems({
+          ...input,
+          workingShelfEnabled: false,
+          threads: [
+            { ...worker, runtime },
+            { ...unassigned, runtime: null },
+          ],
+        }),
+        pendingTasks: [],
+      });
+    const quiet = headers(null);
+    const busy = headers(running.runtime);
+    expect(busy).toMatchObject([
+      { key: "list-unassigned-shelf", activity: "Idle", expanded: false },
+      { key: "list-managed-shelf", activity: "Working", expanded: false },
+    ]);
+    expect(threadListRowsAreEqual(quiet[1]!, busy[1]!)).toBe(false);
     const id = ThreadId.make("captain-audit:2026-06-01");
     const audit = {
       ...worker,

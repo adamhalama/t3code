@@ -55,9 +55,24 @@ type Thread = {
   linked: number;
   settled: number;
   tags: string;
-  stale: string | null;
+  agent: number;
+  idle: string | null;
+  stale: number;
+  failedCi: number;
   status: string | null;
 };
+
+// Mirror isListedThreadLineage. Nested work is represented by its parent.
+const listed = (sql: SqlClient.SqlClient) => sql`
+  t.deleted_at IS NULL AND t.archived_at IS NULL
+  AND t.payload_json->>'$.lineage.relationshipToParent' IS NOT 'subagent'
+  AND t.payload_json->>'$.lineage.sideChat' IS NOT 1 AND t.payload_json->>'$.lineage.workflowStep' IS NOT 1
+  AND t.payload_json->>'$.handoff.state' IS NOT 'departed'`;
+
+// Only report explicit links. Stack discovery can add unrelated PRs and
+// settled snapshots may stop refreshing, so these are last-known states.
+const openPr = (sql: SqlClient.SqlClient) => sql`
+  value->>'$.source' IN ('created','agent','manual') AND value->>'$.snapshot.state'='open'`;
 
 // Look at the first user dispatch, not a title or a later mention. Only IDs
 // leave SQLite. Keep the token boundary in sync with isPlannerCommand.
@@ -91,16 +106,20 @@ const plannerStarts = (sql: SqlClient.SqlClient, since: string) => sql<{
 
 // Both manual and automatic settlements set the same override and can backdate
 // settledAt. Check the latest accepted command, not the display timestamp.
-const automaticSettlements = (sql: SqlClient.SqlClient, since: string) =>
+const recentSettlements = (sql: SqlClient.SqlClient, cutoff: string, since: string) =>
   sql<{
     id: string;
+    automatic: number;
+    open: number;
     protectedThread: number;
     ownedPr: number;
     owner: string | null;
     tags: string;
     linked: number;
   }>`
-    SELECT t.thread_id id, (t.payload_json->>'$.createdBy'='user' OR
+    SELECT t.thread_id id, c.command_type='thread.auto-settle' AND c.accepted_at>=${since} automatic,
+      EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.pullRequests') WHERE ${openPr(sql)}) open,
+      (t.payload_json->>'$.createdBy'='user' OR
         json_array_length(t.payload_json,'$.pullRequests') > 0 OR t.payload_json->>'$.linkedPullRequest' IS NOT NULL OR
         t.payload_json->>'$.branchPullRequest' IS NOT NULL) protectedThread,
       t.payload_json->>'$.captainId' owner, t.payload_json->>'$.linkedCaptain' IS NOT NULL linked,
@@ -109,14 +128,13 @@ const automaticSettlements = (sql: SqlClient.SqlClient, since: string) =>
         WHERE value->>'$.source'='created' AND value->>'$.createdInThreadId'=t.thread_id
         AND value->>'$.snapshot.state' IN ('merged','closed')) ownedPr
     FROM orchestration_v2_projection_threads t
-    WHERE t.deleted_at IS NULL AND t.updated_at>=${since}
-      AND t.payload_json->>'$.settledOverride'='settled'
-      AND t.payload_json->>'$.lineage.relationshipToParent' IS NOT 'subagent'
-      AND t.payload_json->>'$.lineage.sideChat' IS NOT 1
-      AND (SELECT command_type FROM orchestration_command_receipts
+    CROSS JOIN orchestration_command_receipts c ON c.command_id=(
+      SELECT command_id FROM orchestration_command_receipts
         WHERE aggregate_kind='thread' AND aggregate_id=t.thread_id AND status='accepted'
-          AND accepted_at>=${since} AND command_type IN ('thread.settle','thread.auto-settle','thread.unsettle')
-        ORDER BY result_sequence DESC LIMIT 1)='thread.auto-settle'
+          AND accepted_at>=${cutoff} AND command_type IN ('thread.settle','thread.auto-settle','thread.unsettle')
+        ORDER BY result_sequence DESC LIMIT 1)
+    WHERE ${listed(sql)} AND t.updated_at>=${cutoff}
+      AND t.payload_json->>'$.settledOverride'='settled' AND c.command_type!='thread.unsettle'
   `;
 
 export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
@@ -145,13 +163,13 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
         t.payload_json->>'$.linkedCaptain' IS NOT NULL linked,
         t.payload_json->>'$.settledAt' IS NOT NULL OR t.payload_json->>'$.settledOverride' IS 'settled' settled,
         coalesce(t.payload_json->'$.tags','[]') tags,
-        r.status status,CASE WHEN r.status='completed' AND r.completed_at<=${iso(now - day)}
+        t.payload_json->>'$.createdBy'='agent' agent,
+        EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.pullRequests')
+          WHERE ${openPr(sql)} AND value->>'$.snapshot.checksState'='failing') failedCi,
+        r.status status,CASE WHEN r.status='completed'
           AND t.payload_json->>'$.settledOverride' IS NULL AND t.payload_json->>'$.pinnedAt' IS NULL
           AND t.payload_json->>'$.autoSettleDisabledAt' IS NULL
           AND coalesce(t.payload_json->>'$.snoozedUntil','')<=${iso(now)}
-          AND NOT EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.pullRequests')
-            WHERE value->>'$.source' IS NOT 'stack-dismissed'
-              AND (value->>'$.watch' IS NOT NULL OR coalesce(value->>'$.snapshot.state','open')='open'))
           AND NOT EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.guestShare.messages') WHERE value->>'$.status'='pending')
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests
             WHERE thread_id=t.thread_id AND status='pending')
@@ -159,14 +177,20 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
             WHERE thread_id=t.thread_id AND status IN ('queued','preparing','starting','running','waiting'))
           AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads
             WHERE thread_id=t.thread_id AND json_array_length(payload_json,'$.pendingBackgroundTasks')>0)
-          THEN r.run_id END stale
+          THEN r.run_id END idle,
+        r.completed_at<=${iso(now - day)}
+          AND NOT EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.pullRequests')
+            WHERE value->>'$.source' IS NOT 'stack-dismissed'
+              AND (value->>'$.watch' IS NOT NULL OR coalesce(value->>'$.snapshot.state','open')='open')) stale
       FROM orchestration_v2_projection_threads t
       LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=(
         SELECT latest.run_id FROM orchestration_v2_projection_runs latest
         WHERE latest.thread_id=t.thread_id AND NOT ${isSilentShellRun("latest")}
         ORDER BY latest.ordinal DESC LIMIT 1)
-      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND
+      WHERE ${listed(sql)} AND
         (t.payload_json->>'$.captainId' IS NOT NULL OR t.payload_json->>'$.linkedCaptain' IS NOT NULL
+         OR (t.payload_json->>'$.settledAt' IS NULL AND t.payload_json->>'$.settledOverride' IS NOT 'settled'
+             AND (t.payload_json->>'$.createdBy'='agent' OR json_array_length(t.payload_json,'$.pullRequests')>0))
          OR t.thread_id IN (SELECT value FROM json_each(${ids(pilot.roster.map((p) => p.captain))})))
     `;
         // Independent of the delivery loop. A healthy mailbox can be empty because
@@ -174,24 +198,26 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
         const expected = yield* sql<{ worker: string; run: string; status: string }>`
       SELECT r.thread_id worker, r.run_id run, r.status
       FROM orchestration_v2_projection_runs r
-      WHERE r.thread_id IN (SELECT value FROM json_each(${ids(
-        threads
-          .filter(
-            (t) =>
-              !t.linked &&
-              t.owner &&
-              owners.has(t.owner) &&
-              tagsOf(t.tags).includes("captain:return"),
-          )
-          .map((t) => t.id),
-      )}))
+      JOIN orchestration_v2_projection_threads worker ON worker.thread_id=r.thread_id
+      WHERE r.ordinal >= coalesce(worker.payload_json->>'$.captainFromOrdinal',1)
+        AND r.thread_id IN (SELECT value FROM json_each(${ids(
+          threads
+            .filter(
+              (t) =>
+                !t.linked &&
+                t.owner &&
+                owners.has(t.owner) &&
+                tagsOf(t.tags).includes("captain:return"),
+            )
+            .map((t) => t.id),
+        )}))
         AND r.status IN ('completed','failed','cancelled','interrupted')
         AND r.completed_at>=${iso(weekStart)}
         AND r.completed_at<=${iso(now - 5 * minute)}
         AND NOT ${isSilentShellRun("r")}
     `;
         const starts = pilot.automatic ? yield* plannerStarts(sql, iso(automaticSince)) : [];
-        const settled = yield* automaticSettlements(sql, start);
+        const settled = yield* recentSettlements(sql, iso(now - 7 * day), start);
         return { threads, expected, starts, settled };
       }),
     )
@@ -212,6 +238,8 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
     if (owners.get(t.id)?.project !== t.project) add("missing-planner", t.id);
   }
   for (const t of settled) {
+    if (t.open) add("settled-open-pr", t.id);
+    if (!t.automatic) continue;
     if (
       t.linked ||
       owners.has(t.id) ||
@@ -221,17 +249,31 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
       add("settlement", t.id);
   }
   for (const t of threads) {
-    if (t.settled || (!t.linked && !t.owner)) continue;
+    if (t.settled) continue;
+    if (t.failedCi) add("failed-ci", t.id);
+    const tags = tagsOf(t.tags);
+    const idle =
+      t.idle &&
+      !tags.some((tag) => tag.startsWith("action:")) &&
+      !pilot.followUps?.some((f) => f.thread === t.id && f.run === t.idle);
+    if (!t.linked && !t.owner) {
+      if (t.agent && !owners.has(t.id)) {
+        if (tags.some((tag) => tag.startsWith("owner:"))) add("missing-owner", t.id);
+        else if (idle) add("unassigned", t.id);
+      }
+      continue;
+    }
     // Count each linked worker at its owning planner, even if both servers are connected.
     if (!t.linked) stats.workers++;
     const owner = t.owner && owners.get(t.owner);
-    if (!t.linked && (!owner || !active.has(owner.captain))) add("missing-owner", t.id);
-    else if (
-      t.stale &&
-      !tagsOf(t.tags).some((tag) => tag.startsWith("action:")) &&
-      !pilot.followUps?.some((f) => f.thread === t.id && f.run === t.stale)
+    if (
+      !t.linked &&
+      (!owner ||
+        !active.has(owner.captain) ||
+        (owner.project !== t.project && !tags.includes("captain:return")))
     )
-      add("stale-worker", t.id);
+      add("missing-owner", t.id);
+    else if (t.stale && idle) add("stale-worker", t.id);
   }
 
   if (!pilot.roster.length) {
@@ -311,12 +353,18 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
     )
       add("offline", owner.captain);
   }
+  // Read an existing mailbox without bootstrapping it on upgrade.
+  const inbox = db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='captain_inbox_v3'")
+    .get()
+    ? "captain_inbox_v3"
+    : "captain_inbox_v2";
   for (const row of db
     .prepare(`WITH attempts AS (
       SELECT j.value item, count(*) tries, max(n.at) last, max(n.status IN ('reserved','uncertain')) uncertain
       FROM notice n,json_each(n.items) j WHERE n.status!='skipped' GROUP BY j.value)
     SELECT m.recipient,a.uncertain,count(*) n
-    FROM attempts a JOIN captain_inbox_v2 m ON m.id=a.item
+    FROM attempts a JOIN ${inbox} m ON m.id=a.item
     WHERE (m.state='open' OR (m.state='claimed' AND m.deadline<=?))
       AND (m.until_at IS NULL OR m.until_at>?) AND (a.tries>=3 OR a.uncertain)
       AND a.last<=? GROUP BY m.recipient,a.uncertain`)

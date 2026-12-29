@@ -107,7 +107,7 @@ import {
   ThreadListSettledShelfHeader,
   ThreadListShowMoreRow,
   ThreadListSnoozedShelfHeader,
-  ThreadListManagedShelfHeader,
+  ThreadListWorkerShelfHeader,
   ThreadListWorkingShelfHeader,
 } from "./thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
@@ -396,6 +396,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const [managedExpanded, setManagedExpanded] = useState(false);
+  const [unassignedExpanded, setUnassignedExpanded] = useState(false);
   const {
     layout: threadListLayout,
     items: threadListItems,
@@ -405,6 +406,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     olderSettledFailed,
   } = useThreadList({
     managedExpanded,
+    unassignedExpanded,
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -444,7 +446,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         olderSettledScopes,
         hidden,
         launchingThreads,
-        threadListLayout.managedThreads,
+        [...(threadListLayout.unassignedThreads ?? []), ...(threadListLayout.managedThreads ?? [])],
         searchEnvironmentIds,
       );
   const healthHeader = health.length ? (
@@ -791,13 +793,17 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
-      case "list-managed-shelf":
+      case "list-worker-shelf":
         return (
-          <ThreadListManagedShelfHeader
+          <ThreadListWorkerShelfHeader
+            kind={item.shelf}
+            activity={item.activity}
             count={item.count}
             disabled={false}
             expanded={item.expanded}
-            onToggle={() => setManagedExpanded((v) => !v)}
+            onToggle={() =>
+              (item.shelf === "unassigned" ? setUnassignedExpanded : setManagedExpanded)((v) => !v)
+            }
             pane="sidebar"
           />
         );

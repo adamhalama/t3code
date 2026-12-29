@@ -1,4 +1,11 @@
 {
+  "f2818ffcadeae61d": "Agent non attribué",
+  "a48d1f7df6c04569": "Échec des vérifications de la pull request",
+  "d6910fac4f877a8a": "Fil terminé avec une pull request ouverte",
+  "a35db92a8ada0bf1": "Non attribués",
+  "c2e65c09742a9915": "Gérés par des agents",
+  "948dd34b9cf399c9": "Contient des agents en cours d'exécution",
+  "9e8c54487a661490": [{ "i": 1, "v": "v" }, " ", "planificateurs ·", " ", { "i": 2, "v": "v" }, " ", "gérés · ", { "i": 3, "v": "v" }, " ", "non attribués ·", " ", { "i": 4, "v": "v" }, " ", "à vérifier · ", { "i": 5, "v": "v" }, " validés"],
   "b783ffa1f52cb071": "État des capitaines indisponible",
   "c4955b010c0c6a0a": "Déconnecté",
   "436639057fca71c6": "Résultat d’un agent manquant",

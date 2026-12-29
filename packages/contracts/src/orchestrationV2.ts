@@ -677,6 +677,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** Absent on threads written before tags existed; read as empty. */
+  // Reviewed adoption starts with one current result, never a backlog of old runs.
+  captainFromOrdinal: Schema.optional(PositiveInt),
   captainId: Schema.optional(ThreadId),
   linkedCaptain: Schema.optional(LinkedCaptain),
   tags: Schema.optional(StoredThreadTags),

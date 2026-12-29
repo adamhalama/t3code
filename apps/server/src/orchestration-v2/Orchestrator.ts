@@ -6821,11 +6821,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const existing = links.find((link) => threadPullRequestKeysEqual(link, key));
           let pullRequests = links;
           if (command.type === "thread.pull-request.link") {
-            const undismisses =
-              existing?.source === "stack-dismissed" &&
+            const promotesStackLink =
+              (existing?.source === "stack-dismissed" || existing?.source === "stack") &&
               command.source !== "stack" &&
               command.source !== "stack-dismissed";
-            if (existing && !undismisses) {
+            if (existing && !promotesStackLink) {
               // An explicit link or watch can race the command completion.
               if (!createdHere || existing.createdInThreadId === thread.id) return thread;
               return {
@@ -6851,7 +6851,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   ...existing,
                   source: command.source,
                   createdInThreadId: createdHere ? thread.id : undefined,
-                  // Restoring a dismissed link links it anew; settlement and sync read linkedAt.
+                  // An explicit link starts a new tracking period; settlement and sync read linkedAt.
                   linkedAt: DateTime.formatIso(now),
                   url,
                   ...(command.repositoryWebUrl !== undefined && {

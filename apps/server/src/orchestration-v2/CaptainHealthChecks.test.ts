@@ -137,6 +137,10 @@ it.effect(
         issues: [{ kind: "missing-result", thread: "work", count: 2 }],
       });
       expect(yield* f.fs.readFile(f.policy.database)).toEqual(before);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.captainFromOrdinal',3) WHERE thread_id='work'`;
+      expect((yield* f.check()).issues).toEqual([
+        { kind: "missing-result", thread: "work", count: 1 },
+      ]);
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -203,6 +207,93 @@ it.effect("distinguishes manual settlement and owned PRs, stale workers and deli
 );
 
 it.effect(
+  "finds quiet unassigned work, missing owners and failed checks even when the mailbox is empty",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const f = yield* fixture(sql);
+      f.initialize();
+      const failed = { source: "created", snapshot: { state: "open", checksState: "failing" } };
+      const cases = {
+        owner: {},
+        unassigned: { pullRequests: [failed] },
+        owned: { captainId: "first", pullRequests: [failed, failed] },
+        orphan: { tags: ["owner:old"] },
+        running: {},
+        departed: { handoff: { state: "departed" } },
+        pinned: { pinnedAt: recent },
+        held: { snoozedUntil: iso(now + day) },
+        review: { tags: ["action:review"] },
+        follow: {},
+        archived: { pullRequests: [failed] },
+        nested: { lineage: { relationshipToParent: "subagent" }, pullRequests: [failed] },
+        chat: { lineage: { sideChat: true }, pullRequests: [failed] },
+        step: { lineage: { workflowStep: true }, pullRequests: [failed] },
+        personal: {
+          createdBy: "user",
+          pullRequests: [
+            { ...failed, source: "stack-dismissed" },
+            { ...failed, snapshot: { ...failed.snapshot, state: "merged" } },
+          ],
+        },
+      };
+      for (const [id, fields] of Object.entries(cases)) {
+        yield* f.thread(id, { createdBy: "agent", ...fields });
+        yield* f.run(id, 1, recent, id === "running" ? "running" : "completed");
+      }
+      yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at=${recent} WHERE thread_id='archived'`;
+      const result = yield* f.check({
+        ...f.policy,
+        pilot: {
+          ...f.policy.pilot,
+          followUps: [{ thread: "follow", run: "follow1", action: "Decide" }],
+        },
+      });
+      expect(result.issues).toHaveLength(4);
+      expect(result.issues).toEqual(
+        expect.arrayContaining([
+          { kind: "unassigned", thread: "unassigned", count: 1 },
+          { kind: "missing-owner", thread: "orphan", count: 1 },
+          { kind: "failed-ci", thread: "unassigned", count: 1 },
+          { kind: "failed-ci", thread: "owned", count: 1 },
+        ]),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "checks cached open PRs at first activation using the last week of accepted settlements",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const f = yield* fixture(sql);
+      f.initialize();
+      const old = iso(now - 8 * day);
+      for (const id of ["manual", "auto", "old", "dismissed", "reopened"]) {
+        yield* f.thread(id, {
+          settledAt: id === "reopened" ? null : old,
+          settledOverride: id === "reopened" ? "active" : "settled",
+          pullRequests: [
+            {
+              source: id === "dismissed" ? "stack-dismissed" : "created",
+              snapshot: { state: "open" },
+            },
+          ],
+        });
+        yield* sql`INSERT INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,command_type,status,result_sequence,accepted_at)
+        VALUES (${id},'thread',${id},${id === "auto" ? "thread.auto-settle" : "thread.settle"},'accepted',1,${id === "old" ? old : recent})`;
+      }
+      const health = yield* checkCaptainHealth(sql, f.policy, now, now, new Map());
+      expect(
+        health.issues.toSorted((a, b) => String(a.thread).localeCompare(String(b.thread))),
+      ).toEqual([
+        { kind: "settled-open-pr", thread: "auto", count: 1 },
+        { kind: "settled-open-pr", thread: "manual", count: 1 },
+      ]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
   "ignores expired grants, skipped notices and refused launches and follows handed-off mail and peer identity",
   () =>
     Effect.gen(function* () {
@@ -227,6 +318,8 @@ it.effect(
       transaction(f.policy, (db) =>
         db.prepare("UPDATE notice SET status='delivered' WHERE id=3").run(),
       );
+      // An upgraded reader may be first to see the old, still unmodified inbox.
+      transaction(f.policy, (db) => db.exec("DROP VIEW IF EXISTS captain_inbox_v3"));
       expect(
         (yield* f.check(f.policy, new Map([[encode(["peer", "old-pair"]), now]]))).issues,
       ).toEqual([
@@ -239,6 +332,17 @@ it.effect(
       expect((yield* f.check(f.policy, good)).issues).toEqual([
         { kind: "uncertain", thread: "owner", count: 1 },
       ]);
+      transaction(f.policy, (db) =>
+        db.exec(`
+          INSERT INTO ci_alert VALUES(1,'local','worker','pr','old',1);
+          INSERT INTO mail(id,recipient,kind,posted,state,available) VALUES('ci/1','old','ci',0,'open',0);
+          UPDATE notice SET items='["ci/1"]'`),
+      );
+      expect((yield* f.check(f.policy, good)).issues).toEqual([
+        { kind: "uncertain", thread: "owner", count: 1 },
+      ]);
+      transaction(f.policy, (db) => db.exec("UPDATE ci_alert SET active=0"));
+      expect((yield* f.check(f.policy, good)).issues).toEqual([]);
     }).pipe(Effect.provide(layerTest)),
 );
 

@@ -1107,6 +1107,9 @@ export interface ProjectionStoreV2Shape {
     readonly import("@t3tools/contracts/orchestratorMcp").LinkedCaptainResult[],
     ProjectionStoreV2Error
   >;
+  readonly getCaptainChecks?: (
+    threadId?: ThreadId,
+  ) => Effect.Effect<readonly import("./CaptainMailbox.ts").WorkerChecks[], ProjectionStoreV2Error>;
   readonly getCaptainResults?: (
     threadId?: ThreadId,
   ) => Effect.Effect<readonly import("./CaptainMailbox.ts").WorkerResult[], ProjectionStoreV2Error>;
@@ -13737,21 +13740,52 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         .map((key) => `'$.${key}'`)
         .join(", "),
     );
-    // Separate from settlement candidates: pinned, snoozed and protected workers still owe results.
-    // Stable ordering, including older runs completed while the owner was offline.
-    // Each reconciliation starts at zero. A concurrent change is replayed next time.
-    // fork: a worker can settle before any reportable run, or reopen after its last result.
+    // Pinned, snoozed and protected workers still owe results.
+    // Unknown or pending checks cannot clear a previously observed failure.
+    const checkKeys = (
+      condition: ReturnType<typeof sql.literal>,
+    ) => sql`(SELECT json_group_array((value->>'$.host')||'/'||(value->>'$.repository')||'#'||(value->>'$.number'))
+      FROM json_each(t.payload_json,'$.pullRequests')
+      WHERE value->>'$.source' IN ('created','agent','manual') AND ${condition})`;
+    const checkColumns = sql`${checkKeys(sql.literal("value->>'$.snapshot.state'='open' AND value->>'$.snapshot.checksState'='failing'"))} failed,
+      ${checkKeys(sql.literal("((value->>'$.snapshot.state') IS NULL OR (value->>'$.snapshot.state'='open' AND COALESCE(value->>'$.snapshot.checksState','pending')='pending'))"))} unconfirmed`;
+    const decodeChecks = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+    type CheckColumns = { failed: string; unconfirmed: string };
+    const withChecks = <T extends CheckColumns>({ failed, unconfirmed, ...row }: T) =>
+      Effect.all({ failed: decodeChecks(failed), unconfirmed: decodeChecks(unconfirmed) }).pipe(
+        Effect.map((checks) => ({ ...row, ...checks })),
+      );
+    const getCaptainChecks = (threadId?: ThreadId) =>
+      sql<{ worker: string; captain: string; closed: 0 | 1 } & CheckColumns>`
+        SELECT t.thread_id worker,t.payload_json->>'$.captainId' captain,
+          (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL OR t.payload_json->>'$.settledAt' IS NOT NULL
+            OR t.payload_json->>'$.settledOverride' IS 'settled') closed,
+          ${checkColumns}
+        FROM orchestration_v2_projection_threads t
+        WHERE t.payload_json->>'$.captainId' IS NOT NULL AND t.payload_json->>'$.linkedCaptain' IS NULL
+          ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+          AND EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.tags') WHERE value='captain:return')
+      `.pipe(
+        Effect.flatMap((rows) => Effect.forEach(rows, withChecks)),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
     const getLinkedCaptainWorkers = (session: string, origin: string, cursor: number) =>
-      sql<import("@t3tools/contracts/orchestratorMcp").LinkedCaptainWorker>`
+      sql<
+        Omit<import("@t3tools/contracts/orchestratorMcp").LinkedCaptainWorker, keyof CheckColumns> &
+          CheckColumns
+      >`
         SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.linkedCaptain.threadId') AS captain,
           json_extract(t.payload_json, '$.linkedCaptain.ticket') AS ticket,
           (t.deleted_at IS NOT NULL OR t.archived_at IS NOT NULL OR json_extract(t.payload_json, '$.settledAt') IS NOT NULL
-            OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS closed
+            OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS closed, ${checkColumns}
         FROM orchestration_v2_projection_threads t
         WHERE json_extract(t.payload_json, '$.linkOrigin.sessionId') = ${session}
           AND json_extract(t.payload_json, '$.linkedCaptain.environmentId') = ${origin}
         ORDER BY t.thread_id LIMIT 100 OFFSET ${cursor}
-      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+      `.pipe(
+        Effect.flatMap((rows) => Effect.forEach(rows, withChecks)),
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
     const getLinkedCaptainResults = (session: string, origin: string, cursor: number) =>
       sql<import("@t3tools/contracts/orchestratorMcp").LinkedCaptainResult>`
         SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.linkedCaptain.threadId') AS captain,
@@ -13762,6 +13796,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE t.deleted_at IS NULL
           AND json_extract(t.payload_json, '$.linkOrigin.sessionId') = ${session}
           AND json_extract(t.payload_json, '$.linkedCaptain.environmentId') = ${origin}
+          AND r.ordinal >= COALESCE(t.payload_json->>'$.captainFromOrdinal',1)
           AND r.status IN ('completed','failed','interrupted','cancelled')
           AND NOT ${isSilentShellRun("r")}
         ORDER BY t.thread_id,r.ordinal LIMIT 100 OFFSET ${cursor}
@@ -13776,6 +13811,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
           AND json_extract(t.payload_json, '$.captainId') IS NOT NULL
           AND EXISTS (SELECT 1 FROM json_each(t.payload_json, '$.tags') WHERE value='captain:return')
+          AND r.ordinal >= COALESCE(t.payload_json->>'$.captainFromOrdinal',1)
           AND r.status IN ('completed','failed','interrupted','cancelled')
           AND NOT ${isSilentShellRun("r")}
       `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
@@ -15164,6 +15200,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findThread: readOnReader(findThread),
       getLinkedCaptainWorkers: readOnReader(getLinkedCaptainWorkers),
       getLinkedCaptainResults: readOnReader(getLinkedCaptainResults),
+      getCaptainChecks: readOnReader(getCaptainChecks),
       getCaptainResults: readOnReader(getCaptainResults),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),

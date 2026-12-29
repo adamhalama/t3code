@@ -27,6 +27,7 @@ type Layout = Parameters<SortingStrategy>[0];
 const isShelfHeader = (item: SidebarListItem | undefined) =>
   item?.kind === "marker" &&
   (item.marker === "working-header" ||
+    item.marker === "unassigned-header" ||
     item.marker === "managed-header" ||
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
@@ -220,6 +221,7 @@ export function createSidebarSortingStrategy(input: {
       inspect: [],
       personal: [],
       planners: [],
+      unassigned: [],
       managed: [],
       working: [],
       snoozed: [],
@@ -334,6 +336,10 @@ export function createSidebarSortingStrategy(input: {
     if (items.some((item) => item.kind === "marker" && item.marker === "working-header")) {
       marker("working-header");
       projected.push(...groups.working);
+    }
+    if (items.some((item) => item.kind === "marker" && item.marker === "unassigned-header")) {
+      marker("unassigned-header");
+      projected.push(...groups.unassigned);
     }
     if (items.some((item) => item.kind === "marker" && item.marker === "managed-header")) {
       marker("managed-header");

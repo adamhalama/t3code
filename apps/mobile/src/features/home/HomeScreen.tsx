@@ -112,7 +112,7 @@ import {
   ThreadListSettledShelfHeader,
   ThreadListShowMoreRow,
   ThreadListSnoozedShelfHeader,
-  ThreadListManagedShelfHeader,
+  ThreadListWorkerShelfHeader,
   ThreadListWorkingShelfHeader,
 } from "../threads/thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
@@ -557,6 +557,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const [managedExpanded, setManagedExpanded] = useState(false);
+  const [unassignedExpanded, setUnassignedExpanded] = useState(false);
   const {
     layout: threadListLayout,
     items: threadListItems,
@@ -566,6 +567,7 @@ export function HomeScreen(props: HomeScreenProps) {
     olderSettledFailed,
   } = useThreadList({
     managedExpanded,
+    unassignedExpanded,
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -651,7 +653,7 @@ export function HomeScreen(props: HomeScreenProps) {
         olderSettledScopes,
         hidden,
         props.threads,
-        threadListLayout.managedThreads,
+        [...(threadListLayout.unassignedThreads ?? []), ...(threadListLayout.managedThreads ?? [])],
         searchEnvironmentIds,
       );
   const hasAnyThreads =
@@ -825,13 +827,18 @@ export function HomeScreen(props: HomeScreenProps) {
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }
-    if (item.type === "list-managed-shelf") {
+    if (item.type === "list-worker-shelf") {
       return (
-        <ThreadListManagedShelfHeader
+        <ThreadListWorkerShelfHeader
+          kind={item.shelf}
+          activity={item.activity}
+          pane={sidebarSurface ? "sidebar" : "screen"}
           count={item.count}
           disabled={false}
           expanded={item.expanded}
-          onToggle={() => setManagedExpanded((v) => !v)}
+          onToggle={() =>
+            (item.shelf === "unassigned" ? setUnassignedExpanded : setManagedExpanded)((v) => !v)
+          }
         />
       );
     }

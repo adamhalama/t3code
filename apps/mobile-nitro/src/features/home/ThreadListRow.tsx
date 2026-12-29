@@ -42,7 +42,6 @@ import {
   type ThreadListMenuGroup,
   type ThreadListStatus,
   type ThreadListThreadRow,
-  type ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   threadGroupRowLayout,
@@ -1299,7 +1298,8 @@ function ThreadListRowView(props: ThreadRowData) {
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const resolveSwipeActions = () =>
     resolveThreadListSwipeActions({
-      variant,
+      displaySection: item.item.displaySection,
+      settledOverride: thread.settledOverride,
       settlementSupported: context.settlementSupported,
       snoozeSupported: context.snoozeSupported,
       snoozable: canSnooze(thread, { now: new Date(snoozeGateNowMs).toISOString() }),
@@ -1521,7 +1521,7 @@ function ThreadListRowView(props: ThreadRowData) {
     const snoozeEntries = showSnoozeMenu("menu", resolveSnoozeMenu(swipeActions));
     const menu = threadRowMenu({
       thread,
-      variant,
+      canUnsettle: swipeActions.primary === "unsettle",
       snoozed: snoozedRow,
       context,
       regenerating,
@@ -2029,7 +2029,7 @@ function prColor(theme: Theme, pr: NonNullable<ReturnType<typeof threadPrBadge>>
 /** apps/mobile's row menu, nested the way it nests it on iOS. */
 function threadRowMenu(input: {
   readonly thread: EnvironmentThreadShell;
-  readonly variant: ThreadListVariant;
+  readonly canUnsettle: boolean;
   readonly snoozed: boolean;
   readonly context: ThreadRowContext;
   readonly regenerating: boolean;
@@ -2259,7 +2259,7 @@ function threadRowMenu(input: {
       trailing: copy,
     });
   }
-  if (input.variant === "slim") {
+  if (input.canUnsettle) {
     return layout({
       ...shared,
       direct: [

@@ -532,6 +532,7 @@ export function SidebarThreadGroup(props: {
           {threadGroupPinnable(
             section === "personal" ||
               section === "planners" ||
+              section === "unassigned" ||
               section === "managed" ||
               section === "inspect"
               ? "active"

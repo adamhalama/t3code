@@ -1,4 +1,11 @@
 {
+  "f2818ffcadeae61d": "Nicht zugewiesener Worker",
+  "a48d1f7df6c04569": "Pull-Request-Prüfungen fehlgeschlagen",
+  "d6910fac4f877a8a": "Erledigter Thread mit offenem Pull Request",
+  "a35db92a8ada0bf1": "Nicht zugewiesen",
+  "c2e65c09742a9915": "Von Agenten verwaltet",
+  "948dd34b9cf399c9": "Enthält laufende Agenten",
+  "9e8c54487a661490": [{ "i": 1, "v": "v" }, " ", "Planer ·", " ", { "i": 2, "v": "v" }, " ", "verwaltet · ", { "i": 3, "v": "v" }, " ", "nicht zugewiesen ·", " ", { "i": 4, "v": "v" }, " ", "zu prüfen · ", { "i": 5, "v": "v" }, " abgezeichnet"],
   "b783ffa1f52cb071": "Status der Kapitäne nicht verfügbar",
   "c4955b010c0c6a0a": "Verbindung getrennt",
   "436639057fca71c6": "Ergebnis eines Mitarbeiters fehlt",

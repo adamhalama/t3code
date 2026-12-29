@@ -557,7 +557,12 @@ export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFie
 export type OrchestratorMcpThreadListRow = typeof OrchestratorMcpThreadListRow.Type;
 
 // fork: only the originating authenticated link can pull these receipts.
+const CaptainCheckKeys = Schema.Array(Schema.NonEmptyString.check(Schema.isMaxLength(2048))).check(
+  Schema.isMaxLength(100),
+);
 export const LinkedCaptainWorker = Schema.Struct({
+  failed: Schema.optionalKey(CaptainCheckKeys),
+  unconfirmed: Schema.optionalKey(CaptainCheckKeys),
   closed: Schema.Literals([0, 1]),
   ticket: OrchestratorMcpClientRequestId,
   worker: ThreadId,

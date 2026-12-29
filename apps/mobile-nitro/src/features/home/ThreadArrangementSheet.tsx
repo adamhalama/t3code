@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   getThreadListOrderedSection,
+  partitionThreadList,
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
   threadListInboxReturns,
@@ -16,8 +17,6 @@ import {
   threadDragAction,
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
-import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { msg, part, plural } from "gt-i18n";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
@@ -241,10 +240,8 @@ export function ThreadArrangementSheet() {
     };
     const pinned = getThreadListOrderedSection({ ...shared, section: "pinned" });
     const active = getThreadListOrderedSection({ ...shared, section: "active" });
-    const visible = new Set([...pinned, ...active].map(keyOf));
-    const parked = threads.filter(
-      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
-    );
+    // fork: workers omitted from manual ordering can still be active.
+    const { snoozedThreads, settledThreads } = partitionThreadList(shared);
     return {
       pinned,
       active: boringSidebarEnabled
@@ -252,8 +249,8 @@ export function ThreadArrangementSheet() {
         : workingShelfEnabled
           ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt, threads)
           : active,
-      snoozed: parked.filter((thread) => effectiveSnoozed(thread, { now })),
-      settled: sortSettledThreads(parked.filter((thread) => !effectiveSnoozed(thread, { now }))),
+      snoozed: snoozedThreads,
+      settled: settledThreads,
     };
   }, [threads, now, pendingOrder, workingShelfEnabled, boringSidebarEnabled]);
 

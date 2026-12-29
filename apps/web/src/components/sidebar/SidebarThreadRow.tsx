@@ -176,7 +176,14 @@ import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
+import { threadRelationshipStatusLabel } from "../chat/ThreadRelationshipIcon";
+import {
+  type AgentActivity,
+  isAgentLive,
+  resolveAgentActivity,
+} from "@t3tools/client-runtime/state/thread-status";
 import { resolveCaptainRowReason } from "./captainSidebar";
+import { SidebarActivityDot } from "./SidebarActivityDot";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -340,6 +347,7 @@ function SidebarThreadTooltip({
   terminalProcessCount,
   captainSectionLabel,
   captainReason,
+  agentActivity,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -360,6 +368,7 @@ function SidebarThreadTooltip({
   terminalProcessCount: number;
   captainSectionLabel?: string | null | undefined;
   captainReason?: string | null | undefined;
+  agentActivity: AgentActivity | null;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -478,6 +487,16 @@ function SidebarThreadTooltip({
             />
             <div className="min-w-0 truncate text-foreground/75">
               {terminalProcessLabel(terminalProcessCount, m)}
+            </div>
+          </div>
+        ) : null}
+        {agentActivity !== null ? (
+          <div className="flex min-w-0 items-center gap-2 text-foreground/80">
+            <span className="flex size-3 shrink-0 items-center justify-center">
+              <SidebarActivityDot live={isAgentLive(agentActivity)} />
+            </span>
+            <div className="min-w-0 truncate">
+              {threadRelationshipStatusLabel(agentActivity, m)}
             </div>
           </div>
         ) : null}
@@ -1154,12 +1173,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isSelected,
   });
   const isWokeStatus = topStatus?.icon === "woke";
+  const unassignedWorker = props.section === "unassigned";
+  const captainReason = unassignedWorker ? gt`Unassigned` : props.captainReason;
   const captainDisplay = resolveCaptainRowReason({
     section: props.section,
-    reason: props.captainReason,
+    reason: captainReason,
     topStatusIcon: topStatus?.icon ?? null,
     isLimited: status === "limited",
   });
+  // fork: Compact rows have no status line, so a dot on the project icon shows live activity.
+  const agentActivity =
+    props.section === "managed" || unassignedWorker ? resolveAgentActivity(thread) : null;
   const captainSectionLabel =
     props.section === "active"
       ? gt({ context: "sidebar section" })`Needs you`
@@ -1171,7 +1195,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ? gt({ context: "sidebar section" })`Planners`
             : props.section === "managed"
               ? gt({ context: "sidebar section" })`Agent-managed`
-              : null;
+              : unassignedWorker
+                ? gt({ context: "sidebar section" })`Unassigned`
+                : null;
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -1211,7 +1237,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
       captainSectionLabel={captainSectionLabel}
-      captainReason={props.captainReason}
+      captainReason={captainReason}
+      agentActivity={agentActivity}
     />
   );
 
@@ -1410,7 +1437,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? gt`Pending`
       : captainDisplay?.replacesStatusSlot
         ? captainDisplay.label
-        : (topStatus?.label ?? captainDisplay?.label ?? null),
+        : agentActivity !== null
+          ? [
+              threadRelationshipStatusLabel(agentActivity, messages),
+              agentActivity === "idle" ? topStatus?.label : null,
+              captainDisplay?.label,
+            ]
+              .filter(Boolean)
+              .join(", ")
+          : (topStatus?.label ?? captainDisplay?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -1624,6 +1659,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
     />
   ) : null;
+  const withActivityDot = (icon: ReactNode) => {
+    if (agentActivity === null) return icon;
+    const dot = <SidebarActivityDot live={isAgentLive(agentActivity)} />;
+    // Without an icon to sit on, the dot takes its place at the start of the line.
+    if (icon === null || !props.project) return dot;
+    return (
+      <span className="relative flex shrink-0">
+        {icon}
+        <span className="absolute -end-1 -bottom-1 rounded-full bg-sidebar p-px">{dot}</span>
+      </span>
+    );
+  };
   const compactEnvironment =
     props.environmentLabel === null ? null : (
       <SharedTooltipTrigger
@@ -2049,24 +2096,28 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder || !shows("projectIcon") ? null : (
-              <span
-                className={cn(
-                  "flex shrink-0 items-center transition-opacity",
-                  (!props.isActive || variantAction === "unsettle") &&
-                    DIMMED_PROJECT_ICON_CLASS_NAME,
+            {inFolder
+              ? null
+              : withActivityDot(
+                  !shows("projectIcon") ? null : (
+                    <span
+                      className={cn(
+                        "flex shrink-0 items-center transition-opacity",
+                        (!props.isActive || variantAction === "unsettle") &&
+                          DIMMED_PROJECT_ICON_CLASS_NAME,
+                      )}
+                    >
+                      {props.project ? (
+                        <ProjectFavicon
+                          project={props.project}
+                          fallbackProjects={projectIconFallbacks}
+                          className="size-4"
+                        />
+                      ) : null}
+                    </span>
+                  ),
                 )}
-              >
-                {props.project ? (
-                  <ProjectFavicon
-                    project={props.project}
-                    fallbackProjects={projectIconFallbacks}
-                    className="size-4"
-                  />
-                ) : null}
-              </span>
-            )}
-            {outline && shows("projectIcon") ? projectFavicon : null}
+            {outline ? withActivityDot(shows("projectIcon") ? projectFavicon : null) : null}
             {draftIndicator}
             {title}
             {outline ? (
@@ -2081,7 +2132,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
-            {captainDisplay && !captainDisplay.replacesStatusSlot ? (
+            {captainDisplay && !captainDisplay.replacesStatusSlot && !unassignedWorker ? (
               <span
                 data-testid="sidebar-captain-reason"
                 className="max-w-24 shrink-0 truncate rounded bg-accent/60 px-1.5 py-0.5 text-2xs font-medium text-sidebar-muted-foreground"
@@ -2576,6 +2627,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             branchMismatch={branchMismatch}
             terminalStatus={terminalStatus}
             terminalProcessCount={runningTerminalIds.length}
+            agentActivity={null}
           />
         }
         render={

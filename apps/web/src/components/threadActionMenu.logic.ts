@@ -26,6 +26,7 @@ export type ThreadActionMenuId =
   | "rename"
   | "regenerate-title"
   | "mark-unread"
+  | "captain-feedback"
   | "organize"
   | "hand-off"
   | "share-guest"
@@ -157,6 +158,7 @@ export type SidebarThreadMenuState = Omit<
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
+  readonly canReportPlacement?: boolean;
 };
 
 /**
@@ -490,6 +492,14 @@ export function buildSidebarThreadMenuItems(
         },
         organize,
       ),
+      ...(state.canReportPlacement
+        ? [
+            {
+              id: "captain-feedback" as const,
+              label: resolve(msg("This thread is in the wrong place")),
+            },
+          ]
+        : []),
     ],
     [
       ...(state.canPopout

@@ -218,3 +218,59 @@ export function captainBinding(p: CaptainPilot | undefined, t: PilotThread) {
 export function activeBinding(p: CaptainPilot | undefined, t: PilotThread) {
   return p?.mode === "active" ? captainBinding(p, t) : undefined;
 }
+
+// Monitoring is an operator opt-in, independent of delivery and settlement.
+export const CaptainMonitor = Schema.Struct({
+  enabled: Schema.Boolean,
+  auditProject: Schema.optionalKey(Schema.NonEmptyString),
+});
+export const CaptainFeedback = Schema.Struct({
+  thread: Schema.NonEmptyString.check(Schema.isMaxLength(1024)),
+  section: Schema.NonEmptyString.check(Schema.isMaxLength(48)),
+  reason: Schema.NonEmptyString.check(Schema.isMaxLength(48)),
+});
+export type CaptainFeedback = typeof CaptainFeedback.Type;
+export const CaptainIssueKind = Schema.Literals([
+  "missing-result",
+  "missing-planner",
+  "settlement",
+  "unread",
+  "uncertain",
+  "stale-worker",
+  "missing-owner",
+  "offline",
+  "unavailable",
+  "misplaced",
+]);
+export type CaptainIssueKind = typeof CaptainIssueKind.Type;
+export const CaptainHealth = Schema.Struct({
+  checkedAt: Schema.Int,
+  since: Schema.Int,
+  planners: Schema.Int,
+  workers: Schema.Int,
+  results: Schema.Int,
+  archived: Schema.Int,
+  notices: Schema.Int,
+  feedback: Schema.Int,
+  auditFailed: Schema.Boolean,
+  issues: Schema.Array(
+    Schema.Struct({
+      kind: CaptainIssueKind,
+      thread: Schema.optionalKey(Schema.NonEmptyString),
+      count: Schema.Int,
+    }),
+  ),
+});
+export type CaptainHealth = typeof CaptainHealth.Type;
+
+export function isCaptainAudit(source?: {
+  readonly id?: string;
+  readonly createdBy?: string;
+  readonly creationSource?: string;
+}) {
+  return (
+    source?.createdBy === "system" &&
+    source.creationSource === "server" &&
+    /^captain-audit:\d{4}-\d{2}-\d{2}$/u.test(source.id ?? "")
+  );
+}

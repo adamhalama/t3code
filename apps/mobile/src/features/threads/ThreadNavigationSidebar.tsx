@@ -46,8 +46,11 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useProjects } from "../../state/entities";
+import { CaptainHealth } from "../home/CaptainHealth";
+import { captainHealthRows } from "@t3tools/client-runtime/state/captainPlacement";
+import { useProjects, useServerConfigs } from "../../state/entities";
 import {
+  environmentThreadShells,
   searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
   useThreadListOnScreen,
@@ -397,6 +400,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     layout: threadListLayout,
     items: threadListItems,
     contentOnlyThreadKeys,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
@@ -429,6 +433,27 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     selectedThreadKey,
     toggledGroupKeys,
   });
+  const configs = useServerConfigs();
+  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const health = props.searchQuery.trim()
+    ? []
+    : captainHealthRows(
+        configs,
+        Date.parse(now),
+        messages,
+        olderSettledScopes,
+        hidden,
+        launchingThreads,
+        threadListLayout.managedThreads,
+        searchEnvironmentIds,
+      );
+  const healthHeader = health.length ? (
+    <>
+      {health.map((row) => (
+        <CaptainHealth key={row.environmentId} row={row} onOpenThread={props.onOpenThread} />
+      ))}
+    </>
+  ) : null;
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
   );
@@ -474,7 +499,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
-    listMounted: Platform.OS === "ios" || listItems.length > 0,
+    listMounted: Platform.OS === "ios" || listItems.length > 0 || health.length > 0,
     estimatedItemSize: 64,
     nativeTopInset: Platform.OS === "ios" ? barInset : 0,
     paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
@@ -658,6 +683,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onToggleMultiSelect={toggleSelection}
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
+            displaySection={item.item.displaySection}
             variant={item.item.variant}
             outline={item.item.outline}
             groupEnd={item.item.groupEnd}
@@ -949,6 +975,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={healthHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -980,7 +1007,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        {listItems.length === 0 ? (
+        {listItems.length === 0 && !health.length ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
@@ -1013,6 +1040,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={healthHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

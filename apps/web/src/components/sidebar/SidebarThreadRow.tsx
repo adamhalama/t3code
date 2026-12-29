@@ -96,6 +96,8 @@ import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
+import { isNewCaptainAudit } from "@t3tools/client-runtime/state/captainPlacement";
+import { Badge } from "../ui/badge";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
   AlarmClockFilledIcon,
@@ -1401,8 +1403,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </span>
     ) : null;
 
+  const auditMarker = !props.isRouteThread && isNewCaptainAudit(thread) ? gt`New audit` : null;
   const accessibility = resolveSidebarRowAccessibility({
-    title: thread.title,
+    title: auditMarker ? [auditMarker, thread.title].join(", ") : thread.title,
     statusLabel: pendingSync
       ? gt`Pending`
       : captainDisplay?.replacesStatusSlot
@@ -1474,6 +1477,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
+      {auditMarker ? (
+        <Badge size="sm" variant="info" className="me-1.5">
+          {auditMarker}
+        </Badge>
+      ) : null}
       {thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>

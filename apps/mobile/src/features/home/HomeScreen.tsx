@@ -1,5 +1,6 @@
+import { captainHealthRows, plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
 // fork: outstanding planner work stays visible even when the settled shelf is collapsed.
-import { plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
+import { CaptainHealth } from "./CaptainHealth";
 import { environmentThreadShells } from "../../state/threads";
 import { useServerConfigs } from "../../state/entities";
 import { AppText } from "../../components/ui/AppText";
@@ -641,7 +642,20 @@ export function HomeScreen(props: HomeScreenProps) {
   const configs = useServerConfigs();
   const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const warnings = hasSearchQuery ? [] : plannerWarnings(configs, m, olderSettledScopes, hidden);
+  const health = hasSearchQuery
+    ? []
+    : captainHealthRows(
+        configs,
+        Date.parse(now),
+        m,
+        olderSettledScopes,
+        hidden,
+        props.threads,
+        threadListLayout.managedThreads,
+        searchEnvironmentIds,
+      );
   const hasAnyThreads =
+    health.length > 0 ||
     warnings.length > 0 ||
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
@@ -660,7 +674,10 @@ export function HomeScreen(props: HomeScreenProps) {
   );
   const listMounted =
     hasAnyThreads &&
-    (Platform.OS !== "android" || threadListItems.length > 0 || warnings.length > 0);
+    (Platform.OS !== "android" ||
+      threadListItems.length > 0 ||
+      warnings.length > 0 ||
+      health.length > 0);
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -876,6 +893,7 @@ export function HomeScreen(props: HomeScreenProps) {
         fullSwipeWidth={fullSwipeWidth}
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
+        displaySection={item.item.displaySection}
         variant={item.item.variant}
         outline={item.item.outline}
         groupEnd={item.item.groupEnd}
@@ -1082,6 +1100,9 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      {health.map((row) => (
+        <CaptainHealth key={row.environmentId} row={row} onOpenThread={props.onOpenThread} />
+      ))}
       {warnings.map((row) => (
         <Pressable
           key={row.key}
@@ -1166,7 +1187,12 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0 && !warnings.length) {
+  if (
+    Platform.OS === "android" &&
+    threadListItems.length === 0 &&
+    !warnings.length &&
+    !health.length
+  ) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">

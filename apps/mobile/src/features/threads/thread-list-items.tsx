@@ -1,4 +1,12 @@
 import {
+  captainFeedback,
+  isNewCaptainAudit,
+  captainFeedbackEnabled,
+} from "@t3tools/client-runtime/state/captainPlacement";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import {
   threadGroupRowLayout,
   type ThreadGroupDestination,
   type ThreadGroupRow,
@@ -44,7 +52,10 @@ import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandOutcomeUnknown,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -153,6 +164,7 @@ import {
   threadHasUnseenCompletion,
   threadListMinute,
   type ThreadListStatus,
+  type ThreadListItem,
   type ThreadSwipePreferences,
 } from "@t3tools/client-runtime/state/thread-list";
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
@@ -1484,6 +1496,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 }, rowPropsEqual);
 
 export const ThreadListRow = memo(function ThreadListRow(props: {
+  readonly displaySection?: ThreadListItem["displaySection"];
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row under its group's heading: the connector ends here. */
   readonly groupEnd?: boolean;
@@ -1690,9 +1703,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             },
           )}`
         : null;
+  const auditLabel = isNewCaptainAudit(thread) ? gt`New audit` : null;
   const baseAccessibilityLabel = threadListRowAccessibilityLabel(
     {
-      title: thread.title,
+      title: auditLabel ? `${auditLabel} · ${thread.title}` : thread.title,
       variant,
       woke: !pendingSync && showsWoke,
       statusLabel: pendingSync ? undefined : (statusLabel?.label ?? undefined),
@@ -1710,6 +1724,17 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       : `${baseAccessibilityLabel}, ${hostPressure.title}`;
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const monitoring = useAtomValue(
+    serverEnvironment.settingsValueAtom(thread.environmentId),
+    captainFeedbackEnabled,
+  );
+  const canWriteAccess = useEnvironmentScope(thread.environmentId, AuthAccessWriteScope);
+  const canUpdate = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(thread.environmentId),
+  );
+  const canReportPlacement =
+    !!props.displaySection && !props.preview && monitoring && canWriteAccess && canUpdate;
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
   const handleAcknowledgeWoke = useCallback(() => {
     if (selectionMode) {
@@ -1967,6 +1992,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ...(canMarkUnread
         ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
         : []),
+      ...(canReportPlacement
+        ? [{ id: "captain-feedback", title: gt`This thread is in the wrong place`, image: "flag" }]
+        : []),
       ...buildThreadTitleRegenerationMenuItems(
         {
           supported: props.titleRegenerationSupported,
@@ -1975,7 +2003,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         m,
       ),
     ],
-    [canMarkUnread, gt, m, props.titleRegenerationSupported, isRegeneratingTitle],
+    [
+      canMarkUnread,
+      canReportPlacement,
+      gt,
+      m,
+      props.titleRegenerationSupported,
+      isRegeneratingTitle,
+    ],
   );
   const menuActions = useMemo<MenuAction[]>(() => {
     const localized = (action: UnresolvedMenuAction): MenuAction => ({
@@ -2175,6 +2210,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "rename") handleRename();
       if (nativeEvent.event === "regenerate-title") handleRegenerateTitle();
       if (nativeEvent.event === "turn-into-project") void turnThreadIntoProject(thread);
+      if (nativeEvent.event === "captain-feedback" && canReportPlacement && props.displaySection) {
+        void updateSettings({
+          environmentId: thread.environmentId,
+          input: { patch: captainFeedback(thread, props.displaySection) },
+        }).then((result) => {
+          if (result._tag === "Success")
+            Dialog.alert(gt`Placement reported`, gt`Saved for the next captain audit.`);
+          else if (isAtomCommandOutcomeUnknown(result))
+            Dialog.alert(gt`Could not confirm the placement report`);
+          else Dialog.alert(gt`Could not report placement`, gt`Try again when connected.`);
+        });
+      }
       if (nativeEvent.event === "mark-unread") {
         void markThreadUnread({
           environmentId: thread.environmentId,
@@ -2264,6 +2311,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleUnsettle,
       handleUnsnooze,
       markThreadUnread,
+      canReportPlacement,
+      props.displaySection,
+      updateSettings,
       setCustomSnoozeOpen,
       snoozePresets,
       props.snoozePresets,
@@ -2436,7 +2486,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const auditBadge = auditLabel ? (
+    <Text textRole="label" className="text-warning-foreground">
+      {auditLabel}
+    </Text>
+  ) : null;
+  const hasTopTrailing = Boolean(
+    auditBadge || props.hasQueuedMessages || pinnedRow || hostPressure,
+  );
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2527,6 +2584,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       topTrailing={
         hasTopTrailing ? (
           <>
+            {auditBadge}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
             {pinnedRow ? (
               <SymbolView
@@ -2774,6 +2832,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             >
               {thread.title}
             </Text>
+            {auditBadge}
             {!inFolder && providerNameLabel ? (
               <Text
                 className={cn(

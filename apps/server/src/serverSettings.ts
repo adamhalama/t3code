@@ -1,3 +1,10 @@
+import {
+  monitorActive,
+  peerHealth,
+  placementReport,
+  sampleHealth,
+} from "./orchestration-v2/CaptainMonitor.ts";
+import type { CaptainHealth } from "@t3tools/contracts/threadTags";
 import { readCaptainWork, settledPlanners } from "./orchestration-v2/CaptainWork.ts";
 import * as DateTime from "effect/DateTime";
 import {
@@ -429,6 +436,21 @@ export class ServerSettingsService extends Context.Service<
     /** The administrator's policy as clients see it; absent when unmanaged. */
     readonly managedPolicy?: ManagedPolicySummary | undefined;
     readonly captainDatabase?: string;
+    readonly healthMonitor?: {
+      readonly links: ReturnType<typeof peerHealth>;
+      readonly location: Effect.Effect<{ path: string; env: string }, ServerSettingsError>;
+      readonly collect: (
+        now: number,
+        settings: ServerSettings,
+      ) => Effect.Effect<
+        CaptainHealth,
+        ServerSettingsError | Effect.Error<ReturnType<typeof sampleHealth>>
+      >;
+      readonly publish: (
+        settings: ServerSettings,
+        health: CaptainHealth | undefined,
+      ) => Effect.Effect<void, ServerSettingsError>;
+    };
     readonly refreshCaptainWork?: Effect.Effect<void>;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
@@ -1086,6 +1108,7 @@ function fallbackTextGenerationProvider(
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "captainPilot",
+  "captainMonitor",
   "backgroundActivity",
   "automaticGitFetchInterval",
   "providerHealthRefreshInterval",
@@ -1214,7 +1237,7 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, environmentIdPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1240,22 +1263,31 @@ const make = Effect.gen(function* () {
 
   // fork: publish counts through the existing settings stream, outside the persisted snapshot.
   let settledCaptains: Effect.Success<ReturnType<typeof readCaptainWork>> = [];
+  let health: CaptainHealth | undefined;
+  const links = peerHealth();
+  const location = fs.readFileString(environmentIdPath).pipe(
+    Effect.map((id) => ({ env: id.trim(), path: settingsPath + ".health.sqlite" })),
+    Effect.mapError(
+      (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
+    ),
+  );
   let published: { source: ServerSettings; value: ServerSettings } | undefined;
   const withCaptainWork = (settings: ServerSettings): ServerSettings => {
     if (published?.source === settings) return published.value;
-    if (
-      settings.captainPilot.mode !== "active" ||
-      !settings.captainPilot.mailbox ||
-      !settledCaptains.length
-    )
-      return settings;
-    // Apply the current filter even when it changed after the last mailbox refresh.
     const hidden = hiddenThreadTags(settings);
-    const value = {
+    const value: ServerSettings = {
       ...settings,
-      settledCaptains: settledCaptains.map(({ tags, ...row }) =>
-        hidden?.some((tag) => tags?.includes(tag)) ? { ...row, title: "" } : row,
-      ),
+      captainMonitor: settings.captainMonitor ?? { enabled: false },
+      ...(monitorActive(settings) && health ? { captainHealth: health } : {}),
+      ...(settings.captainPilot.mode === "active" &&
+      settings.captainPilot.mailbox &&
+      settledCaptains.length
+        ? {
+            settledCaptains: settledCaptains.map(({ tags, ...row }) =>
+              hidden?.some((tag) => tags?.includes(tag)) ? { ...row, title: "" } : row,
+            ),
+          }
+        : {}),
     };
     published = { source: settings, value };
     return value;
@@ -1879,6 +1911,41 @@ const make = Effect.gen(function* () {
           const snapshot = yield* getMaterializedSettings;
           if (!guard(snapshot)) return snapshot;
         }
+        if (patch.captainFeedback) {
+          const snapshot = yield* getMaterializedSettings;
+          if (Object.keys(patch).length !== 1 || !monitorActive(snapshot))
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "write-file",
+              cause: "Monitoring is not active or the report is mixed with settings.",
+            });
+          const { path, env } = yield* location;
+          const count = yield* placementReport(
+            sql,
+            path,
+            env,
+            patch.captainFeedback,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.fail(
+                    new ServerSettingsError({
+                      settingsPath,
+                      operation: "write-file",
+                      cause: "Could not record placement.",
+                    }),
+                  ),
+            ),
+          );
+          if (health && count !== health.feedback) {
+            health = { ...health, feedback: count };
+            published = undefined;
+            yield* emitChange(snapshot);
+          }
+          return withCaptainWork(snapshot);
+        }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
@@ -2215,6 +2282,37 @@ const make = Effect.gen(function* () {
 
   return {
     captainDatabase: settingsPath + ".captains.sqlite",
+    healthMonitor: {
+      links,
+      location,
+      collect: Effect.fn("Captain.collect")(function* (now: number, settings: ServerSettings) {
+        const { path, env } = yield* location;
+        return yield* sampleHealth(
+          sql,
+          path,
+          env,
+          settingsPath + ".captains.sqlite",
+          settings.captainPilot,
+          now,
+          links,
+        );
+      }),
+      publish: (settings, next) =>
+        writeSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* getMaterializedSettings;
+            if (
+              !Equal.equals(settings.captainMonitor, current.captainMonitor) ||
+              monitorActive(current) !== monitorActive(settings)
+            )
+              return;
+            if (health === next) return;
+            health = next;
+            published = undefined;
+            yield* emitChange(current);
+          }),
+        ),
+    },
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),

@@ -1894,6 +1894,13 @@ describe("captain attention sidebar", () => {
       ...taggedThread("my-chat", "My own conversation", [], { group: sharedGroup }),
       captainView: "Unassigned",
     };
+    const audit = taggedThread("captain-audit:2026-12-28", "Captain audit report", []);
+    const newAudit = {
+      ...audit,
+      source: { ...audit.source, createdBy: "system" as const, creationSource: "server" as const },
+      captainView: "Unassigned",
+      lastVisitedAt: null,
+    };
     const fixtures = [
       mine,
       needsApproval,
@@ -1908,7 +1915,7 @@ describe("captain attention sidebar", () => {
       managedTwo,
       pinned,
     ];
-    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, runningPlanner]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, runningPlanner, newAudit]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
@@ -1944,6 +1951,18 @@ describe("captain attention sidebar", () => {
     const mineToggle = screen.getByRole("switch", { name: "Move my running threads to Working" });
     await expect.element(screen.getByTestId("sidebar-personal-header")).toBeVisible();
     await expect.element(screen.getByText("My own conversation")).toBeVisible();
+    await expect.element(screen.getByText("New audit")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^New audit, Captain audit report/ }))
+      .toBeVisible();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...fixtures,
+      runningPlanner,
+      { ...newAudit, lastVisitedAt: "2026-12-28T10:01:00Z" },
+    ]);
+    await screen.rerender(ui());
+    await expect.element(screen.getByText("New audit")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Captain audit report")).toBeVisible();
     await expect.element(mineToggle).toHaveAttribute("aria-checked", "false");
     await mineToggle.click();
     await expect.element(mineToggle).toHaveAttribute("aria-checked", "true");

@@ -23,6 +23,9 @@ import {
   QUIET_VIEW,
 } from "@t3tools/client-runtime/state/captainPlacement";
 import { useHiddenThreadKeys, useProjects, useVisibleThreadShells } from "~/state/entities";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { useEnvironmentScope } from "../../state/session";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -55,6 +58,8 @@ function CaptainControls({ environment }: { environment: EnvironmentId }) {
   const gt = useGT();
   const p = useScopedSettings((s) => s.captainPilot) ?? PILOT_OFF;
   const m = useMessages();
+  const monitor = useScopedSettings((s) => s.captainMonitor);
+  const writable = useEnvironmentScope(environment, AuthAccessWriteScope);
   const settled = useScopedSettings((s) => s.settledCaptains);
   const summaries = new Map(settled?.map((row) => [row.captain, row]));
   const update = useUpdateScopedSettings();
@@ -63,6 +68,8 @@ function CaptainControls({ environment }: { environment: EnvironmentId }) {
   const [name, setName] = useState("");
   const [id, select] = useState("");
   const projects = useProjects().filter((t) => t.environmentId === environment);
+  const auditProjects = projects.filter((project) => !project.archivedAt && !project.isScratch);
+  const auditProject = auditProjects.find((project) => project.id === monitor?.auditProject);
   const hidden = useHiddenThreadKeys();
   const threads = useVisibleThreadShells().filter(
     (t) =>
@@ -435,6 +442,68 @@ function CaptainControls({ environment }: { environment: EnvironmentId }) {
           }
         />
       ))}
+      {monitor && (
+        <>
+          <SettingsRow
+            serverScoped
+            settingKeys={["captainMonitor"]}
+            title={gt`Hourly captain checks`}
+            description={
+              active && p.mailbox
+                ? gt`Check results, reminders and ownership without reading conversations or changing threads.`
+                : gt`Checks pause unless Active mode and Peer mailbox are both on.`
+            }
+            control={
+              <Switch
+                aria-label={gt`Hourly captain checks`}
+                checked={monitor.enabled}
+                disabled={!writable || (!monitor.enabled && (!active || !p.mailbox))}
+                onCheckedChange={(enabled) => update({ captainMonitor: { ...monitor, enabled } })}
+              />
+            }
+          />
+          <SettingsRow
+            serverScoped
+            settingKeys={["captainMonitor"]}
+            title={gt`Weekly captain audit`}
+            description={gt`Choose a project on one machine. Every Monday at 09:00 on that machine, Codex reviews diagnostics and posts a new report in Your threads. Requires hourly checks.`}
+            control={
+              <div className="max-w-48">
+                <Select
+                  value={monitor.auditProject ?? ""}
+                  disabled={
+                    !writable ||
+                    (!monitor.auditProject && (!monitor.enabled || !active || !p.mailbox))
+                  }
+                  onValueChange={(value) => {
+                    if (value !== null)
+                      update({
+                        captainMonitor: {
+                          enabled: monitor.enabled,
+                          ...(value ? { auditProject: value } : {}),
+                        },
+                      });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Weekly captain audit`}>
+                    <SelectValue>
+                      {monitor.auditProject ? (auditProject?.title ?? gt`Unavailable`) : gt`Off`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="">{gt`Off`}</SelectItem>
+                    {auditProjects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.title}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+        </>
+      )}
     </>
   );
 }

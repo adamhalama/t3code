@@ -1,5 +1,11 @@
+import {
+  captainHealthRows,
+  plannerWarnings,
+  captainFeedback,
+  isNewCaptainAudit,
+  captainHealthSummary,
+} from "./captainPlacement.ts";
 import { threadKey } from "./entities.ts";
-import { plannerWarnings } from "./captainPlacement.ts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -158,6 +164,103 @@ describe("planner visibility", () => {
     });
     expect(plannerWarnings(configs, mSource, other, new Set())).toEqual([]);
   });
+  const monitoring = {
+    ...config(row).settings,
+    hideTaggedThreads: true,
+    hiddenThreadTags: ["private"],
+    captainMonitor: { enabled: true },
+    captainHealth: {
+      checkedAt: Date.parse(NOW),
+      since: 0,
+      planners: 1,
+      workers: 1,
+      results: 0,
+      archived: 0,
+      notices: 0,
+      feedback: 0,
+      auditFailed: false,
+      issues: [{ kind: "missing-result" as const, thread: "one", count: 1 }],
+    },
+  };
+  it("distinguishes a fresh hourly result, overdue health and failed weekly audits", () => {
+    const check = (minutes: number, auditFailed = false) =>
+      captainHealthSummary(
+        {
+          ...monitoring,
+          captainHealth: { ...monitoring.captainHealth, issues: [], auditFailed },
+        },
+        Date.parse(NOW) + minutes * 60_000,
+        mSource,
+      );
+    expect(check(60)).toMatchObject({ status: "healthy", issues: [] });
+    expect(check(91)).toMatchObject({
+      status: "unknown",
+      issues: [{ label: "Health check overdue" }],
+    });
+    expect(check(5, true)).toMatchObject({
+      status: "urgent",
+      issues: [{ label: "Weekly audit failed" }],
+    });
+  });
+  it("only links visible loaded issues from the matching machine and project", () => {
+    const thread = {
+      ...active!,
+      environmentId: environment,
+      id: ThreadId.make("one"),
+      projectId: ProjectId.make("project"),
+    };
+    const health = (
+      threads: EnvironmentThreadShell[],
+      hidden = new Set<string>(),
+      enabled = true,
+      connected = [environment],
+    ) =>
+      captainHealthRows(
+        new Map([
+          [
+            environment,
+            {
+              settings: { ...monitoring, captainMonitor: { enabled } },
+              environment: { label: "Home" },
+            },
+          ],
+        ]),
+        Date.parse(NOW),
+        mSource,
+        [{ environmentId: environment, projectIds: [thread.projectId] }],
+        hidden,
+        threads,
+        [],
+        connected,
+      );
+    const peer = { ...thread, environmentId: EnvironmentId.make("peer") };
+    expect(health([thread, peer])[0]?.issues[0]?.thread).toBe(thread);
+    for (const rows of [
+      [],
+      [peer],
+      [{ ...thread, projectId: ProjectId.make("other") }],
+      [{ ...thread, archivedAt: NOW }],
+      [{ ...thread, lineage: { ...thread.lineage, sideChat: true as const } }],
+      [{ ...thread, deletedAt: NOW }],
+      [{ ...thread, source: { ...thread.source, tags: ["private"] } }],
+    ]) {
+      expect(health(rows)[0]).toMatchObject({
+        status: "urgent",
+        issues: [{ count: 1, thread: undefined }],
+      });
+    }
+    const hidden = new Set([threadKey({ environmentId: environment, threadId: thread.id })]);
+    expect(health([thread], hidden)[0]?.issues[0]?.thread).toBeUndefined();
+    expect(health([thread], hidden, false)).toEqual([]);
+    expect(health([thread], new Set(), true, [])).toMatchObject([
+      {
+        status: "unknown",
+        label: "Captain health unavailable",
+        detail: "Disconnected",
+        issues: [],
+      },
+    ]);
+  });
   const running = { ...pinned!, isCaptain: true, captainView: "build" };
   const finished = { ...working!, isCaptain: true, captainView: "review" };
   const idle = {
@@ -234,6 +337,39 @@ describe("planner visibility", () => {
     const threads = [running, finished, worker];
     const layout = buildThreadListItems({ ...input, threads });
     expect(layout.managedCount).toBe(1);
+    expect(layout.managedThreads).toEqual([worker]);
+    const id = ThreadId.make("captain-audit:2026-06-01");
+    const audit = {
+      ...worker,
+      id,
+      captainView: "Unassigned",
+      lastVisitedAt: null,
+      source: {
+        ...worker.source,
+        id,
+        tags: [],
+        createdBy: "system" as const,
+        creationSource: "server" as const,
+      },
+    };
+    const expanded = buildThreadListItems({
+      ...input,
+      threads: [worker, audit],
+      managedExpanded: true,
+    });
+    expect(expanded.items.map((i) => [i.thread.id, i.displaySection])).toEqual([
+      [audit.id, "active"],
+      [worker.id, "managed"],
+    ]);
+    expect(isNewCaptainAudit(audit)).toBe(true);
+    expect(isNewCaptainAudit({ ...audit, lastVisitedAt: NOW })).toBe(false);
+    expect(captainFeedback(audit, "active")).toEqual({
+      captainFeedback: { thread: id, section: "active", reason: "audit" },
+    });
+    expect(
+      buildThreadListItems({ ...input, threads: [worker], searchQuery: worker.title }).items[0]
+        ?.displaySection,
+    ).toBe("search");
     expect(layout.items.map((item) => item.thread.id).sort()).toEqual(
       [running.id, finished.id].sort(),
     );

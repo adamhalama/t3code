@@ -1,3 +1,5 @@
+import { AuditText } from "./CaptainAudit.ts";
+import { isCaptainAudit } from "@t3tools/contracts/threadTags";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { enrollCaptain, isNewLocalPlanner, isPlannerCommand } from "./CaptainEnrollment.ts";
 import * as Equal from "effect/Equal";
@@ -5251,6 +5253,63 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: thread,
     });
+    // Server reports are ordinary conversations with one completed assistant
+    // item. Creating the thread and the report is one commit. No provider wake.
+    const report = yield* AuditText;
+    if (command.threadId.startsWith("captain-audit:")) {
+      if (!report || !isCaptainAudit(thread))
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Reserved audit identity.",
+        });
+      const base = {
+        threadId: thread.id,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt: now,
+      };
+      const messageId = MessageId.make("message:" + thread.id);
+      const content = {
+        threadId: thread.id,
+        runId: null,
+        nodeId: null,
+        text: report,
+        attachments: [],
+        streaming: false,
+        updatedAt: now,
+      } as const;
+      yield* emitEvent({
+        type: "message.updated",
+        ...base,
+        payload: {
+          ...content,
+          createdBy: "system",
+          creationSource: "server",
+          id: messageId,
+          role: "assistant",
+          createdAt: now,
+        },
+      });
+      yield* emitEvent({
+        type: "turn-item.updated",
+        ...base,
+        payload: {
+          ...content,
+          type: "assistant_message",
+          messageId,
+          id: TurnItemId.make("turn-item:" + thread.id),
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+    }
     if (command.importedNativeThread !== undefined) {
       const providerThreadId = nativeImportProviderThreadId(
         command.modelSelection.instanceId,
@@ -19531,6 +19590,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           );
         if (
+          (isCaptainAudit(thread) && !thread.lastVisitedAt) ||
           thread.settledOverride === "settled" ||
           (thread.settledOverride === "active" &&
             (command.settledAt === undefined ||

@@ -1,6 +1,6 @@
 import { QUIET_VIEW, MISSING_VIEW } from "./captainPlacement.ts";
 import { mSource, msg, select, part } from "gt-i18n";
-import { activeBinding } from "@t3tools/contracts/threadTags";
+import { isCaptainAudit, activeBinding } from "@t3tools/contracts/threadTags";
 import type { M } from "gt-i18n";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -376,6 +376,7 @@ function sameQuietThreadShell(
     previous.environmentId === next.environmentId &&
     previous.captainView === next.captainView &&
     previous.isCaptain === next.isCaptain &&
+    (!isCaptainAudit(next.source) || !!previous.lastVisitedAt === !!next.lastVisitedAt) &&
     previous.followUp === next.followUp &&
     previous.explicitReview === next.explicitReview &&
     previous.connectionPhase === next.connectionPhase &&
@@ -671,7 +672,10 @@ export function createEnvironmentThreadShellAtoms(input: {
           const name =
             row && eligible.has(row.captain)
               ? row.name
-              : (thread.createdBy !== "user" && !thread.linkedCaptain && !pilot.focus) ||
+              : (thread.createdBy !== "user" &&
+                    !isCaptainAudit(thread) &&
+                    !thread.linkedCaptain &&
+                    !pilot.focus) ||
                   thread.archivedAt ||
                   thread.deletedAt ||
                   thread.settledAt

@@ -1,5 +1,10 @@
+import {
+  captainHealthRows,
+  type CaptainHealthRow,
+  plannerWarnings,
+} from "@t3tools/client-runtime/state/captainPlacement";
 // fork: render the same server-backed warnings above the ordinary thread list.
-import { plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
+import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
@@ -222,6 +227,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // Card and slim rows are different view trees; separate cell types let UIKit reuse a cell that
 // already holds the right one, so React updates it instead of rebuilding it mid-scroll.
 type Rows = {
+  health: CaptainHealthRow;
   planner: ReturnType<typeof plannerWarnings>[number];
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
@@ -277,6 +283,87 @@ const SHELF_PREFERENCE = {
   settled: "threadListSettledShelfExpanded",
 } as const;
 
+function CaptainHealth({ row }: { readonly row: CaptainHealthRow }) {
+  const [expanded, setExpanded] = useState(false);
+  const theme = useTheme();
+  const color = {
+    urgent: theme.danger,
+    unknown: theme.muted,
+    healthy: theme.done,
+    warning: theme.warningForeground,
+  }[row.status];
+  return (
+    <View layout={{ paddingHorizontal: 20 }}>
+      <Pressable
+        onPress={() => setExpanded((value) => !value)}
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          minHeight: 44,
+          paddingVertical: 8,
+        }}
+      >
+        <View layout={{ width: 8, height: 8 }} style={{ background: color, cornerRadius: 4 }} />
+        <Text
+          fontSize={14}
+          color={theme.foreground}
+          numberOfLines={0}
+          layout={{ flex: 1, minWidth: 0 }}
+        >{`${row.label} · ${row.environmentLabel}`}</Text>
+        <Icon name={expanded ? "chevron.down" : "chevron.right"} size={12} color={theme.muted} />
+      </Pressable>
+      {expanded ? (
+        <View layout={{ paddingLeft: 16, paddingBottom: 8 }}>
+          <Text fontSize={13} color={theme.muted} numberOfLines={0}>
+            {row.detail}
+          </Text>
+          {row.issues.map(({ label, count, thread, key }) => {
+            const title = count > 1 ? `${label} × ${count}` : label;
+            return thread ? (
+              <Pressable
+                key={key}
+                onPress={() =>
+                  openAppLink({
+                    kind: "thread",
+                    environmentId: row.environmentId,
+                    threadId: thread.id,
+                  })
+                }
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  minHeight: 44,
+                  paddingVertical: 8,
+                }}
+              >
+                <Text
+                  fontSize={13}
+                  color={theme.foreground}
+                  numberOfLines={2}
+                  layout={{ flex: 1, minWidth: 0 }}
+                >{`${title} · ${thread.title}`}</Text>
+                <Icon name="chevron.right" size={12} color={theme.muted} />
+              </Pressable>
+            ) : (
+              <Text
+                key={key}
+                fontSize={13}
+                color={theme.foreground}
+                layout={{ paddingTop: 8 }}
+                numberOfLines={0}
+              >
+                {title}
+              </Text>
+            );
+          })}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function PlannerWarning({ row }: { row: Rows["planner"] }) {
   const theme = useTheme();
   return (
@@ -297,6 +384,7 @@ function PlannerWarning({ row }: { row: Rows["planner"] }) {
 }
 
 const chatRenderers: ListRenderers<Rows> = {
+  health: ({ item }) => <CaptainHealth key={item.key} row={item.data} />,
   planner: ({ item }) => <PlannerWarning row={item.data} />,
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
@@ -389,6 +477,7 @@ function measureChatRows(
   }
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
+    health: measured("health"),
     planner: measured("planner"),
     chips: measured("chips"),
     group: measured("group"),
@@ -424,6 +513,21 @@ function threadRowCellType(
 }
 
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
+  health: ({ data: a }, { data: b }) =>
+    a.status === b.status &&
+    a.environmentLabel === b.environmentLabel &&
+    a.label === b.label &&
+    a.detail === b.detail &&
+    a.issues.length === b.issues.length &&
+    a.issues.every((issue, index) => {
+      const other = b.issues[index];
+      return (
+        issue.key === other?.key &&
+        issue.count === other.count &&
+        issue.thread?.id === other.thread?.id &&
+        issue.thread?.title === other.thread?.title
+      );
+    }),
   planner: (a, b) => a.data.title === b.data.title && a.data.detail === b.data.detail,
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
@@ -1509,7 +1613,34 @@ function ChatsContent() {
     () => (searching ? [] : plannerWarnings(serverConfigs, m, olderSettledScopes, hidden)),
     [searching, serverConfigs, m, olderSettledScopes, hidden],
   );
+  const health = useMemo(
+    () =>
+      searching
+        ? []
+        : captainHealthRows(
+            serverConfigs,
+            Date.parse(now),
+            m,
+            olderSettledScopes,
+            hidden,
+            threads,
+            layout.managedThreads,
+            [...connectedEnvironmentIds],
+          ),
+    [
+      searching,
+      serverConfigs,
+      now,
+      m,
+      olderSettledScopes,
+      hidden,
+      threads,
+      layout.managedThreads,
+      connectedEnvironmentIds,
+    ],
+  );
   const hasAnyThreads =
+    health.length > 0 ||
     warnings.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
@@ -1546,11 +1677,17 @@ function ChatsContent() {
             },
           ]
         : [];
-    const listRows: ListItem<Rows>[] = warnings.map((row) => ({
-      type: "planner",
-      key: "planner:" + row.key,
+    const listRows: ListItem<Rows>[] = health.map((row) => ({
+      type: "health",
+      key: "health:" + row.environmentId,
       data: row,
     }));
+    for (const row of warnings)
+      listRows.push({
+        type: "planner",
+        key: "planner:" + row.key,
+        data: row,
+      });
     let includesThread = false;
     for (const entry of items) {
       if (entry.type === "list-thread") {
@@ -1711,6 +1848,7 @@ function ChatsContent() {
   }, [
     focused,
     hasAnyThreads,
+    health,
     warnings,
     environmentCount,
     rowChipsKey,

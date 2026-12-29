@@ -793,6 +793,8 @@ function layoutThreadGroupSection(input: {
 }
 
 export interface ThreadListItem {
+  // fork: a group or search can place the row on a different shelf from its own state.
+  readonly displaySection?: ThreadListSection | "managed" | "search";
   readonly outline?: ThreadGroupRow | undefined;
   /** The last row its group's heading lists. */
   readonly groupEnd?: boolean;
@@ -812,6 +814,7 @@ export interface ThreadListLayout {
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly managedThreads?: readonly EnvironmentThreadShell[];
   readonly managedCount?: number;
   readonly managedHeaderIndex?: number | null;
   readonly workingCount: number;
@@ -1012,6 +1015,7 @@ export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.groupEnd === item.item.groupEnd &&
         previous.item.groupActive === item.item.groupActive &&
+        previous.item.displaySection === item.item.displaySection &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
@@ -1399,6 +1403,7 @@ export function buildThreadListItems(input: {
     return {
       items: results.map((thread, index) => ({
         thread,
+        displaySection: "search",
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
         pinned: pinnedThreads.has(thread),
@@ -1484,6 +1489,7 @@ export function buildThreadListItems(input: {
     for (const thread of grouped.threads) {
       items.push({
         thread,
+        displaySection: section === "active" && shape.variant === "slim" ? "managed" : section,
         outline: grouped.outlines?.get(thread),
         ...(grouped.ends?.has(thread) ? { groupEnd: true } : {}),
         ...(thread.group && grouped.activeIds?.has(thread.group.id) ? { groupActive: true } : {}),
@@ -1549,7 +1555,9 @@ export function buildThreadListItems(input: {
     projectFolders: folders,
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
-    ...(managed.length ? { managedCount: managed.length, managedHeaderIndex } : {}),
+    ...(managed.length
+      ? { managedThreads: managed, managedCount: managed.length, managedHeaderIndex }
+      : {}),
     workingCount: shelves.workingCount,
     workingShelfHeaderIndex,
     snoozedCount: shelves.snoozedCount,

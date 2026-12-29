@@ -1357,8 +1357,7 @@ function ThreadListRowView(props: ThreadRowData) {
             },
             { reportFailure: false },
           ).then((result) => {
-            if (result._tag === "Success")
-              alert(m(msg("Placement reported")), m(msg("Saved for the next captain audit.")));
+            if (result._tag === "Success") alert(m(msg("Placement reported")), "");
             else if (isAtomCommandOutcomeUnknown(result))
               alert(m(msg("Could not confirm the placement report")), "");
             else alert(m(msg("Could not report placement")), m(msg("Try again when connected.")));

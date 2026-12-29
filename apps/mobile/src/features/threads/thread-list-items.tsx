@@ -2215,8 +2215,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           environmentId: thread.environmentId,
           input: { patch: captainFeedback(thread, props.displaySection) },
         }).then((result) => {
-          if (result._tag === "Success")
-            Dialog.alert(gt`Placement reported`, gt`Saved for the next captain audit.`);
+          if (result._tag === "Success") Dialog.alert(gt`Placement reported`);
           else if (isAtomCommandOutcomeUnknown(result))
             Dialog.alert(gt`Could not confirm the placement report`);
           else Dialog.alert(gt`Could not report placement`, gt`Try again when connected.`);

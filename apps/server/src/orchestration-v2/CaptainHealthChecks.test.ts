@@ -308,6 +308,11 @@ it.effect("treats a settled captain with open workers as unavailable until reope
     });
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json='{}' WHERE thread_id='owner'`;
     expect(yield* f.check()).toMatchObject({ planners: 1, workers: 1, issues: [] });
+    yield* f.run("owner", 1, recent, "failed");
+    expect(yield* f.check()).toMatchObject({
+      planners: 0,
+      issues: [{ kind: "missing-owner", thread: "worker" }],
+    });
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -357,7 +362,7 @@ it.effect(
       expect(auditWeek(clock.start).key).toBe(clock.key);
       const local = DateTime.toDateUtc(DateTime.makeUnsafe(clock.start));
       expect([local.getDay(), local.getHours(), local.getMinutes()]).toEqual([1, 9, 0]);
-      const check = (at: number) =>
+      const check = (at: number, reporting = true) =>
         sampleHealth(
           sql,
           store.path,
@@ -366,6 +371,7 @@ it.effect(
           f.policy.pilot,
           at,
           peerHealth(),
+          reporting,
         );
       const first = yield* check(clock.start - 2 * hour);
       expect(reserveAudit(store, first, clock.start - 1).state).toBe("skip");
@@ -390,7 +396,10 @@ it.effect(
       expect(() => journal(store.path, "other", () => 0)).toThrow();
       pauseObservation(store.path, store.env);
       expect((yield* check(now)).since).toBe(now);
+      yield* check(now + hour, false);
       const later = yield* check(now + 29 * day);
+      expect(reserveAudit(store, later, now + 29 * day).state).toBe("skip");
+
       expect(later.feedback).toBe(0);
       expect(
         journal(
@@ -399,5 +408,7 @@ it.effect(
           (db) => db.prepare("SELECT count(*) n FROM samples").get()?.n,
         ),
       ).toBe(1);
+      const next = auditWeek(now + 36 * day).start + hour;
+      expect(reserveAudit(store, yield* check(next), next).state).toBe("run");
     }).pipe(Effect.provide(layerTest)),
 );

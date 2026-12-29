@@ -180,14 +180,21 @@ export function isNewCaptainAudit(thread: EnvironmentThreadShell) {
 }
 
 // Evaluate actual displayed membership independently of the placement decision.
-function unexpectedQuietThread(thread: EnvironmentThreadShell) {
+function unexpectedQuietThread(
+  thread: EnvironmentThreadShell,
+  settings: ServerSettings,
+  now: number,
+) {
   return (
-    !thread.snoozedUntil &&
+    !(thread.snoozedUntil && Date.parse(thread.snoozedUntil) > now) &&
     !thread.settledAt &&
     !thread.archivedAt &&
     !thread.deletedAt &&
     (thread.source.createdBy === "user" ||
       thread.isCaptain ||
+      settings.captainPilot.roster.some(
+        (c) => c.captain === thread.id && c.project === thread.projectId,
+      ) ||
       isCaptainAudit(thread.source) ||
       thread.hasPendingApprovals ||
       thread.hasPendingUserInput ||
@@ -350,7 +357,7 @@ export function captainHealthRows(
       config.settings,
       nowMs,
       resolve,
-      managed.filter((t) => visible(t) && unexpectedQuietThread(t)),
+      managed.filter((t) => visible(t) && unexpectedQuietThread(t, config.settings, nowMs)),
     );
     if (!health) return [];
     const links = new Map<string, EnvironmentThreadShell>();

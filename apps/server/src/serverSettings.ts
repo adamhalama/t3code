@@ -2295,6 +2295,7 @@ const make = Effect.gen(function* () {
           settings.captainPilot,
           now,
           links,
+          !!settings.captainMonitor?.auditProject,
         );
       }),
       publish: (settings, next) =>

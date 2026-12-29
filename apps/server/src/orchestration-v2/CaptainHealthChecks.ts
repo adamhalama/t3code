@@ -56,6 +56,7 @@ type Thread = {
   settled: number;
   tags: string;
   stale: string | null;
+  status: string | null;
 };
 
 // Look at the first user dispatch, not a title or a later mention. Only IDs
@@ -144,7 +145,7 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
         t.payload_json->>'$.linkedCaptain' IS NOT NULL linked,
         t.payload_json->>'$.settledAt' IS NOT NULL OR t.payload_json->>'$.settledOverride' IS 'settled' settled,
         coalesce(t.payload_json->'$.tags','[]') tags,
-        CASE WHEN r.status='completed' AND r.completed_at<=${iso(now - day)}
+        r.status status,CASE WHEN r.status='completed' AND r.completed_at<=${iso(now - day)}
           AND t.payload_json->>'$.settledOverride' IS NULL AND t.payload_json->>'$.pinnedAt' IS NULL
           AND t.payload_json->>'$.autoSettleDisabledAt' IS NULL
           AND coalesce(t.payload_json->>'$.snoozedUntil','')<=${iso(now)}
@@ -202,7 +203,7 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
     pilot.roster
       .filter((p) => {
         const t = byId.get(p.captain);
-        return t && t.project === p.project && !t.settled;
+        return t && t.project === p.project && !t.settled && t.status !== "failed";
       })
       .map((p) => p.captain),
   );

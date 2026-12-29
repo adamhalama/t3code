@@ -56,7 +56,7 @@ export function journal<T>(
   using db = new NodeSqlite.DatabaseSync(path, { timeout: 250 });
   db.exec(`BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS monitor(id INTEGER PRIMARY KEY CHECK(id=1),environment TEXT NOT NULL,since INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS observation(id INTEGER PRIMARY KEY CHECK(id=1), automatic INTEGER);
+ CREATE TABLE IF NOT EXISTS observation(id INTEGER PRIMARY KEY CHECK(id=1), automatic INTEGER,weekly INTEGER);
  CREATE TABLE IF NOT EXISTS samples(at INTEGER PRIMARY KEY, summary TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS placements(thread TEXT, section TEXT, reason TEXT, state TEXT, at INTEGER,
    PRIMARY KEY(thread,section,reason,state));
@@ -138,15 +138,17 @@ export const sampleHealth = Effect.fn("Captain.sampleHealth")(function* (
   pilot: CaptainPilot,
   now: number,
   links: ReturnType<typeof peerHealth>,
+  reporting: boolean,
 ) {
   const { since, automaticSince } = journal(path, env, (db) => {
     db.prepare("INSERT OR IGNORE INTO monitor VALUES(1,?,?)").run(env, now);
     db.prepare("UPDATE monitor SET since=? WHERE since=0").run(now);
     const since = Number(db.prepare("SELECT since FROM monitor").get()?.since);
-    const initial = db.prepare("SELECT automatic FROM observation").get()?.automatic;
-    const automaticSince = Number(initial ?? now);
-    db.prepare("INSERT OR REPLACE INTO observation VALUES(1,?)").run(
+    const initial = db.prepare("SELECT automatic,weekly FROM observation").get();
+    const automaticSince = Number(initial?.automatic ?? now);
+    db.prepare("INSERT OR REPLACE INTO observation VALUES(1,?,?)").run(
       pilot.automatic ? automaticSince : null,
+      reporting ? Number(initial?.weekly ?? now) : null,
     );
     return { since, automaticSince };
   });

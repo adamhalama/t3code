@@ -37,6 +37,8 @@ export function reserveAudit(store: AuditStore, health: CaptainHealth, now: numb
   const { start, key } = auditWeek(now);
   if (start < health.since) return { state: "skip" } as const;
   return journal(store.path, store.env, (db) => {
+    const weekly = db.prepare("SELECT weekly FROM observation").get()?.weekly;
+    if (typeof weekly !== "number" || start < weekly) return { state: "skip" } as const;
     const prior = db.prepare("SELECT state FROM audits WHERE week=?").get(key);
     // A previous attempt could have reached the provider. Never spend twice on restart.
     if (prior) return { state: prior.state === "published" ? "skip" : "failed" } as const;

@@ -214,6 +214,7 @@ describe("planner visibility", () => {
       hidden = new Set<string>(),
       enabled = true,
       connected = [environment],
+      managed: EnvironmentThreadShell[] = [],
     ) =>
       captainHealthRows(
         new Map([
@@ -230,10 +231,28 @@ describe("planner visibility", () => {
         [{ environmentId: environment, projectIds: [thread.projectId] }],
         hidden,
         threads,
-        [],
+        managed,
         connected,
       );
     const peer = { ...thread, environmentId: EnvironmentId.make("peer") };
+    const misplaced = {
+      ...thread,
+      isCaptain: false,
+      source: { ...thread.source, createdBy: "agent" as const },
+      snoozedUntil: NOW,
+    };
+    expect(
+      health([misplaced], new Set(), true, [environment], [misplaced])[0]?.issues[1]?.label,
+    ).toBe("Unexpected quiet placement");
+    expect(
+      health(
+        [misplaced],
+        new Set(),
+        true,
+        [environment],
+        [{ ...misplaced, snoozedUntil: "2099-01-01T12:00:00Z" }],
+      )[0]?.issues,
+    ).toHaveLength(1);
     expect(health([thread, peer])[0]?.issues[0]?.thread).toBe(thread);
     for (const rows of [
       [],

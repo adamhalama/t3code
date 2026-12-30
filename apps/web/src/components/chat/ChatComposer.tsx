@@ -14,6 +14,10 @@ import {
   resolveRuntimeModeOptions,
   runtimeModeDenial,
 } from "./runtimeModeConfig";
+// fork: direct model shortcuts
+import { composerFavorite } from "../../fork/modelShortcuts";
+import { useIsClientHostEnvironment } from "../../state/clientHostEnvironment";
+import { isProviderInstancePickerReady } from "../../providerInstances";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -789,6 +793,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsQuestionAttachments,
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const isClientHost = useIsClientHostEnvironment(environmentId); // fork: local model shortcuts
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const {
     heldRequestIds,
@@ -4446,6 +4451,49 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     <form
       ref={composerFormRef}
       onSubmit={submitComposerStable}
+      // fork: use the same selection path as a click in the model picker.
+      onKeyDownCapture={(event) => {
+        const favorite = composerFavorite(event.nativeEvent);
+        if (!favorite) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (
+          event.repeat ||
+          composerMenusClosed ||
+          isComposerModelPickerOpen ||
+          isSendBusy ||
+          providerCatalogPending ||
+          pendingUserInputs.length > 0 ||
+          isEditingQueuedMessage ||
+          !isClientHost ||
+          !activeThread ||
+          activeThread.lineage.sideChat ||
+          routeKind === "draft" ||
+          useComposerDraftStore.getState().getDraftSessionByRef(routeThreadRef) !== null
+        )
+          return;
+        const entry = providerInstanceEntries.find(
+          (item) => item.instanceId === favorite.instanceId,
+        );
+        if (!entry || !isProviderInstancePickerReady(entry)) return;
+        if (
+          lockedProvider &&
+          (entry.driverKind !== lockedProvider ||
+            (lockedContinuationGroupKey &&
+              entry.continuationGroupKey !== lockedContinuationGroupKey))
+        )
+          return;
+        const option = modelOptionsByInstance
+          .get(entry.instanceId)
+          ?.find((item) => item.slug === favorite.model);
+        if (
+          !option ||
+          option.isUnavailable ||
+          getModelDisabledReason(entry.instanceId, option.slug)
+        )
+          return;
+        onProviderModelSelect(entry.instanceId, option.slug);
+      }}
       onKeyDown={(event) => {
         if (
           event.key === "Escape" &&

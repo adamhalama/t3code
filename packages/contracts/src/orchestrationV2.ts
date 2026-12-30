@@ -679,6 +679,16 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   // Reviewed adoption starts with one current result, never a backlog of old runs.
   captainFromOrdinal: Schema.optional(PositiveInt),
+  /** The settlement event preserves this receipt even after the worker reopens. */
+  captainReview: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      runId: RunId,
+      reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+      at: IsoDateTime,
+    }),
+  ),
   captainId: Schema.optional(ThreadId),
   linkedCaptain: Schema.optional(LinkedCaptain),
   tags: Schema.optional(StoredThreadTags),

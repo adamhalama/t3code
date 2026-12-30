@@ -1,3 +1,6 @@
+import type { ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type * as Effect from "effect/Effect";
+import type * as DateTime from "effect/DateTime";
 import type { LinkedCaptain, OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous lookup next to the SQLite file.
 import * as NodeFS from "node:fs";
@@ -71,6 +74,18 @@ export const ownsLinked = (
   actor.senderThread?.environmentId === target.linkedCaptain.environmentId &&
   actor.senderThread.threadId === target.linkedCaptain.threadId;
 // The MCP request may pause between target preflight and command dispatch.
+export const ReviewFinish = Context.Reference<
+  | ({
+      worker: ThreadId;
+      terminalBusy: Effect.Effect<boolean>;
+      updatedAt: DateTime.Utc;
+      reason: string;
+    } & (
+      | { linked: LinkActor; local?: never }
+      | { local: { threadId: ThreadId; runId: RunId }; linked?: never }
+    ))
+  | undefined
+>("t3/captain/reviewFinish", { defaultValue: () => undefined });
 export const WriteSnapshot = Context.Reference<{ pilot: CaptainPilot | undefined } | undefined>(
   "t3/captain/writeSnapshot",
   { defaultValue: () => undefined },

@@ -46,7 +46,17 @@ Enable Active, Peer mailbox and Automatic captains on both servers. Use the exis
 
 The originating server registers the planner and saves the launch ticket before sending. The receiving server records the link session, originating environment, thread and handle when creating the worker. Groups and tags alone grant no access. Each 30-second pass pulls terminal run metadata over that same link. Missed runs replay after downtime. Keep the original pairing intact. Revoking or replacing the link blocks access to its receipts.
 
-Use `t3_thread_list` with the worker's environment, `allProjects: true` and your captain handle to recover the remote roster. Pull the local mailbox, read the specific run with the card's `environmentId` and worker ID, then acknowledge it locally. The owner can request human action with `t3_thread_tag` on that machine. Remote results do not authorize cleanup. Linked workers require manual settlement until both servers can verify all release conditions. Existing threads remain independent.
+Use `t3_thread_list` with the worker's environment, `allProjects: true` and your captain handle to recover the remote roster. Pull the local mailbox, read the specific run with the card's `environmentId` and worker ID, then acknowledge it locally. The owner can request human action with `t3_thread_tag` on that machine. Remote delivery alone never authorizes cleanup. Existing threads remain independent.
+
+### Reviewed and finished
+
+A current planner can explicitly finish its completed agent worker even when automatic settlement is off. Both machines need the updated server and an active mailbox. A local successor can review inherited work. Linked workers require the original planner and pairing.
+
+1. Read the worker with `t3_thread_read`. Check the final answer, artifacts, open PRs, unsaved work and pending decisions. Check the shared project separately when there is no dedicated checkout.
+2. For work without structured obligations, call `t3_thread_organize` with `action: "review_finish"`, `threadId`, the worker’s `environmentId` when remote, `expectedRunId` from `latestRunId`, `expectedUpdatedAt` from `updatedAt`, and a brief `reason` without secrets. Check again if anything changes.
+3. Keep personal work, unresolved questions, human holds, watches and uncertain cases open. PR links and structured results retain their existing release path. The legacy action accepts workers without a dedicated checkout and workers with an empty scratch directory. Keep branch work on its normal release path. A clean checkout alone cannot confirm publication or rule out an open PR on a fork. Do not remove files or unlink a PR to satisfy the check.
+
+The settlement records the approving environment and planner, run, time and reason. See **Reviewed settlements** in the local report on the worker machine. Reopen using the usual thread controls. This clears the current receipt and keeps the original event in history.
 
 ## Run a pilot
 

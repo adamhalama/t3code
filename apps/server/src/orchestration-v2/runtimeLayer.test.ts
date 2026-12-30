@@ -1,4 +1,5 @@
 import {
+  ReviewFinish,
   WriteSnapshot,
   LinkedOwner,
   LinkedActor,
@@ -434,6 +435,23 @@ const layerTest = layerRuntimeTest.pipe(
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
+);
+
+const layerPilotTest = Layer.mergeAll(
+  layerRuntimeTest.pipe(
+    Layer.provideMerge(
+      ServerSettings.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(ManagedPolicy.layerTest()),
+        Layer.provide(SqlitePersistence.layerMemory),
+        Layer.provide(layerServerConfig),
+      ),
+    ),
+    Layer.provide(layerTestProviderInstanceRegistry),
+    Layer.provide(layerPlatformTest),
+  ),
+  layerServerConfig,
+  DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
 );
 
 const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
@@ -2565,28 +2583,198 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         yield* orchestrator.dispatch(create("disabled-" + i, "/planner"));
         assert.deepEqual((yield* settings.getSettings).captainPilot.roster, roster);
       }
-    }).pipe(
-      Effect.provide(
-        Layer.fresh(
-          Layer.mergeAll(
-            layerRuntimeTest.pipe(
-              Layer.provideMerge(
-                ServerSettings.layer.pipe(
-                  Layer.provide(ServerSecretStore.layer),
-                  Layer.provide(ManagedPolicy.layerTest()),
-                  Layer.provide(SqlitePersistence.layerMemory),
-                  Layer.provide(layerServerConfig),
-                ),
-              ),
-              Layer.provide(layerTestProviderInstanceRegistry),
-              Layer.provide(layerPlatformTest),
-            ),
-            layerServerConfig,
-            DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
-          ),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(Layer.fresh(layerPilotTest))),
+  );
+
+  it.effect("only the current successor can finish legacy work after the holds clear", () =>
+    Effect.gen(function* () {
+      const o = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      yield* (yield* FileSystem.FileSystem).writeFileString(config.environmentIdPath, "local");
+      const projectId = ProjectId.make("review-work");
+      yield* seedProject({
+        projectId,
+        title: "Jobs",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const captain = ThreadId.make("current");
+      const prior = ThreadId.make("original");
+      const threadId = ThreadId.make("completed-worker");
+      const pilot = {
+        ...(yield* settings.getSettings).captainPilot,
+        mode: "active" as const,
+        mailbox: true,
+        roster: [
+          { name: "current", captain, project: projectId },
+          { name: "original", captain: prior, project: projectId },
+        ],
+      };
+      yield* settings.updateSettings({ captainPilot: pilot });
+      const create = (id: ThreadId) => ({
+        type: "thread.create" as const,
+        threadId: id,
+        projectId,
+        commandId: CommandId.make("create-" + id),
+        title: "Test",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        initialMessage: { messageId: MessageId.make("msg-" + id), text: "Check", attachments: [] },
+      });
+      for (const id of [captain, prior])
+        yield* o.dispatch({ ...create(id), createdBy: "user", creationSource: "web" });
+      yield* o
+        .dispatch({
+          ...create(threadId),
+          createdBy: "agent",
+          creationSource: "mcp",
+          captain: "original",
+          launchedFrom: { threadId: prior },
+        })
+        .pipe(Effect.provideService(TagActor, { id: prior, projectId }));
+      const run = (yield* o.getThreadProjection(threadId)).runs[0]!;
+      const end = DateTime.add(run.requestedAt, { milliseconds: 10 });
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            type: "run.updated",
+            threadId,
+            id: EventId.make("done"),
+            runId: run.id,
+            occurredAt: end,
+            payload: { ...run, status: "completed", startedAt: run.requestedAt, completedAt: end },
+          },
+        ],
+      });
+      let sequence = 0;
+      const finish = (id: ThreadId, terminalBusy = Effect.succeed(false)) =>
+        Effect.gen(function* () {
+          const owner = (yield* o.getThreadProjection(id)).runs[0]!;
+          return yield* o
+            .dispatch({
+              type: "thread.settle",
+              threadId,
+              commandId: CommandId.make("try-" + ++sequence),
+              expectedLatestRunId: run.id,
+            })
+            .pipe(
+              Effect.provideService(ReviewFinish, {
+                worker: threadId,
+                terminalBusy,
+                reason: "Verified the evidence",
+                updatedAt: (yield* o.getThreadProjection(threadId)).thread.updatedAt,
+                local: { threadId: id, runId: owner.id },
+              }),
+              Effect.provideService(WriteSnapshot, {
+                pilot: (yield* settings.getSettings).captainPilot,
+              }),
+            );
+        });
+      yield* finish(captain).pipe(Effect.flip);
+      const next = {
+        ...pilot,
+        roster: [
+          {
+            name: "current",
+            captain,
+            project: projectId,
+            predecessors: [{ captain: prior, name: "original" }],
+          },
+        ],
+      };
+      yield* settings.updateSettings({
+        captainPilot: { ...next, followUps: [{ thread: threadId, run: run.id, action: "Test" }] },
+      });
+      yield* finish(captain).pipe(Effect.flip);
+      yield* settings.updateSettings({ captainPilot: { ...next, followUps: [] } });
+      yield* finish(prior).pipe(Effect.flip);
+      assert.equal((yield* o.getThreadProjection(threadId)).thread.settledAt, null);
+      const workerNow = (yield* o.getThreadProjection(threadId)).thread;
+      const link = {
+        projectId,
+        repository: "owner/repo",
+        number: 3,
+        url: "https://github.com/owner/repo/pull/3",
+      };
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const holds = [
+        { branch: "feature", worktreePath: cwd },
+        { worktreePath: cwd + "/missing" },
+        { linkedPullRequest: link },
+        { pinnedAt: end },
+        { tags: ["owner:original", "action:review"] },
+      ];
+      for (const [index, patch] of [...holds, { worktreePath: cwd }].entries()) {
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              type: "thread.metadata-updated",
+              id: EventId.make("protected-" + index),
+              threadId,
+              occurredAt: end,
+              payload: { ...workerNow, ...patch },
+            },
+          ],
+        });
+        if (index < holds.length) yield* finish(captain).pipe(Effect.flip);
+      }
+      yield* finish(captain, Effect.succeed(true)).pipe(Effect.flip);
+      const lateWrite = fs
+        .writeFileString(cwd + "/unsaved", "work")
+        .pipe(Effect.orDie, Effect.as(false));
+      yield* finish(captain, lateWrite).pipe(Effect.flip);
+      assert.equal((yield* o.getThreadProjection(threadId)).thread.settledAt, null);
+      yield* fs.remove(cwd + "/unsaved");
+      // Stop can precede the provider acknowledgement while the planner still looks active.
+      const ownerRun = (yield* o.getThreadProjection(captain)).runs[0]!;
+      const stop = (status: "completed" | "cancelled") =>
+        Effect.gen(function* () {
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                type: "turn-item.updated",
+                id: EventId.make("stop-" + status),
+                threadId: captain,
+                runId: ownerRun.id,
+                occurredAt: end,
+                payload: {
+                  id: TurnItemId.make("stop"),
+                  type: "run_interrupt_request",
+                  threadId: captain,
+                  runId: ownerRun.id,
+                  nodeId: ownerRun.rootNodeId,
+                  providerThreadId: ownerRun.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 2,
+                  status,
+                  title: "Interrupt requested",
+                  message: "Stop",
+                  startedAt: end,
+                  completedAt: end,
+                  updatedAt: end,
+                },
+              },
+            ],
+          });
+        });
+      yield* stop("completed");
+      assert.equal((yield* o.getThreadShell(captain))?.activeRunId, ownerRun.id);
+      yield* finish(captain).pipe(Effect.flip);
+      yield* stop("cancelled");
+      yield* finish(captain);
+      const worker = (yield* o.getThreadProjection(threadId)).thread;
+      assert.equal(worker.captainReview?.threadId, captain);
+      assert.equal(worker.captainReview?.environmentId, "local");
+      assert.ok(worker.settledAt);
+    }).pipe(Effect.provide(Layer.fresh(layerPilotTest))),
   );
 
   it.effect("guards captain self-registration, promised output and idle-only reminders", () =>
@@ -2973,6 +3161,54 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             commandId: CommandId.make("settle-remote"),
           })
           .pipe(Effect.flip);
+        const currentPilot = (yield* settings.getSettings).captainPilot;
+        const finish = (
+          key: string,
+          sessionId: string,
+          at = snapshotAt,
+          expectedLatestRunId = remoteRun.id,
+        ) =>
+          orchestrator
+            .dispatch({
+              type: "thread.settle",
+              threadId: remoteId,
+              commandId: CommandId.make("review-" + key),
+              expectedLatestRunId,
+            })
+            .pipe(
+              Effect.provideService(ReviewFinish, {
+                worker: remoteId,
+                terminalBusy: Effect.succeed(false),
+                updatedAt: at,
+                reason: "Read the final report and checked the evidence.",
+                linked: { sessionId, linked: true, senderThread: owner },
+              }),
+              Effect.provideService(WriteSnapshot, { pilot: currentPilot }),
+            );
+        yield* finish("wrong", "wrong").pipe(Effect.flip);
+        yield* finish("old", "paired", DateTime.subtract(snapshotAt, { milliseconds: 1 })).pipe(
+          Effect.flip,
+        );
+        yield* finish("run", "paired", snapshotAt, run.id).pipe(Effect.flip);
+        yield* finish("ok", "paired");
+        const reviewed = (yield* orchestrator.getThreadProjection(remoteId)).thread;
+        assert.equal(reviewed.captainReview?.runId, remoteRun.id);
+        assert.equal(reviewed.captainReview?.threadId, caller.id);
+        assert.equal(reviewed.captainReview?.environmentId, owner.environmentId);
+        assert.equal(
+          reviewed.captainReview?.reason,
+          "Read the final report and checked the evidence.",
+        );
+        assert.equal((yield* linked)[0]?.closed, 1);
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          threadId: remoteId,
+          commandId: CommandId.make("reopen-review"),
+          reason: "user",
+        });
+        const reopened = (yield* orchestrator.getThreadProjection(remoteId)).thread;
+        assert.equal(reopened.captainReview, undefined);
+        yield* finish("reopened", "paired", reopened.updatedAt).pipe(Effect.flip);
         const tag = (sessionId: string, tag: string) =>
           orchestrator
             .dispatch({
@@ -2981,7 +3217,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               commandId: CommandId.make("tag-" + sessionId + tag),
               tag,
               tagged: true,
-              expectedUpdatedAt: snapshotAt,
+              expectedUpdatedAt: reopened.updatedAt,
             })
             .pipe(
               Effect.provideService(LinkedActor, { sessionId, linked: true, senderThread: owner }),

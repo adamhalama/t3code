@@ -4,7 +4,13 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { enrollCaptain, isNewLocalPlanner, isPlannerCommand } from "./CaptainEnrollment.ts";
 import * as Equal from "effect/Equal";
 import * as Captain from "./CaptainPolicy.ts";
-import { activeBinding, hasCaptainPrefix, isCaptainReceipt } from "@t3tools/contracts/threadTags";
+import {
+  activeBinding,
+  captainRoster,
+  representsCaptain,
+  hasCaptainPrefix,
+  isCaptainReceipt,
+} from "@t3tools/contracts/threadTags";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   captainMaySettle,
@@ -15,6 +21,7 @@ import {
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
+  EnvironmentId,
   type GuestShareId,
   type ProjectId,
   type GuestMessageId,
@@ -2503,15 +2510,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // A side chat or subagent can ask the user through the parent row while
   // the parent's own run already looks complete.
-  const nestedRequestPending = Effect.fnUntraced(function* (threadId: ThreadId) {
+  const nestedRequestPending = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    includeBusy = false,
+  ) {
     for (const id of yield* liveNestedThreadIds(threadId)) {
       const child = yield* projectionStore
         .getThreadShell(id)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: id, cause })));
+      if (includeBusy && child && child.archivedAt === null) {
+        // The shell omits held queued messages.
+        const pending = yield* projectionStore
+          .getThreadRecords(id, ["runs", "runtimeRequests"], {
+            runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+            runtimeRequestStatuses: ["pending"],
+          })
+          .pipe(
+            Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: id, cause })),
+          );
+        if (pending.runs.length || pending.runtimeRequests.length) return true;
+      }
       if (
         child &&
         child.archivedAt === null &&
-        (child.pendingRuntimeRequest ||
+        ((includeBusy &&
+          (child.activeRunId ||
+            child.activityRunStatus ||
+            child.pendingBackgroundTasks?.length ||
+            child.status === "queued")) ||
+          child.pendingRuntimeRequest ||
           child.hasActionableProposedPlan ||
           child.tags?.some((tag) => tag.startsWith("action:")) ||
           child.pendingGuestMessageCount ||
@@ -6044,6 +6071,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
+    const review = command.type === "thread.settle" ? yield* Captain.ReviewFinish : undefined;
+    let receipt: OrchestrationV2AppThread["captainReview"];
     if (command.type === "thread.settle") {
       const projection = yield* loadProjectionForCommand(
         command,
@@ -6108,6 +6137,142 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
       );
+      if (review) {
+        const reject = (cause: string) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          });
+        const pilot = yield* pilotSettings;
+        const latest = latestStartedRun;
+        const shell = yield* projectionStore
+          .getThreadShell(thread.id)
+          .pipe(mapDispatchError(command));
+        const tags = captainRoster(thread.tags ?? []);
+        if (
+          !latest ||
+          latest.ordinal < (thread.captainFromOrdinal ?? 1) ||
+          latest.id !== command.expectedLatestRunId ||
+          latest.status !== "completed" ||
+          review.worker !== thread.id ||
+          !Equal.equals(review.updatedAt, thread.updatedAt) ||
+          !shell ||
+          shell.latestRunId !== latest.id ||
+          shell.status !== "completed" ||
+          !shell.latestRunCompletedAt ||
+          shell.activeRunId ||
+          shell.activityRunStatus ||
+          shell.hasActionableProposedPlan ||
+          shell.pendingRuntimeRequest ||
+          shell.pendingGuestMessageCount ||
+          shell.pendingBackgroundTasks?.length ||
+          pendingRequests.length ||
+          queuedRuns.length ||
+          thread.settledOverride ||
+          thread.settledAt ||
+          thread.autoSettleDisabledAt ||
+          thread.pinnedAt ||
+          thread.archivedAt ||
+          thread.handoff ||
+          thread.createdBy !== "agent" ||
+          thread.lineage.sideChat ||
+          thread.workflowRun ||
+          isSnoozed(shell, DateTime.toEpochMillis(yield* DateTime.now)) ||
+          // A clean checkout cannot establish publication or exclude another open fork PR.
+          thread.branch !== null ||
+          thread.pullRequests?.length ||
+          thread.linkedPullRequest ||
+          thread.branchPullRequest ||
+          !tags.valid ||
+          tags.actions.length ||
+          tags.watchers.length ||
+          pilot.mode !== "active" ||
+          !pilot.mailbox ||
+          pilot.roster.some((row) => representsCaptain(row, thread.id)) ||
+          pilot.followUps?.some((item) => item.thread === thread.id && item.run === latest.id) ||
+          (yield* nestedRequestPending(thread.id, true))
+        )
+          return yield* reject(
+            "Review refused. Refresh the worker and check pending work, PRs and human holds.",
+          );
+        const { runs } = yield* loadProjectionForCommand(command, ["runs"]);
+        const message = (yield* projectionStore
+          .getMessagesById(thread.id, [latest.userMessageId])
+          .pipe(mapDispatchError(command))).get(latest.userMessageId);
+        if (
+          !message ||
+          message.createdBy !== "agent" ||
+          runs.some(
+            (run) =>
+              run.ordinal >= (thread.captainFromOrdinal ?? 1) &&
+              (run.outputSchema !== undefined || run.output !== undefined),
+          )
+        )
+          return yield* reject(
+            "Personal work and structured results require their normal review path.",
+          );
+        let actor;
+        if (review.linked) {
+          const owner = thread.linkedCaptain;
+          if (
+            !owner ||
+            thread.captainId ||
+            tags.owner !== owner.name ||
+            !Captain.ownsLinked(thread, review.linked)
+          )
+            return yield* reject("The linked planner no longer owns this worker.");
+          actor = { environmentId: owner.environmentId, threadId: owner.threadId };
+        } else {
+          const owner = yield* projectionStore
+            .getThreadShell(review.local.threadId)
+            .pipe(mapDispatchError(command));
+          const policy = Captain.live(pilot, serverSettings.captainDatabase);
+          const binding = activeBinding(pilot, thread);
+          const name =
+            binding?.predecessors?.find((row) => row.captain === thread.captainId)?.name ??
+            binding?.name;
+          if (
+            !policy ||
+            !owner ||
+            !thread.captainId ||
+            thread.linkOrigin ||
+            thread.linkedCaptain ||
+            !binding ||
+            binding.captain !== owner.id ||
+            binding.project !== owner.projectId ||
+            tags.owner !== name ||
+            owner.id === thread.id ||
+            owner.activeRunId !== review.local.runId ||
+            owner.archivedAt ||
+            owner.settledAt ||
+            owner.deletedAt ||
+            owner.linkOrigin ||
+            owner.linkedCaptain ||
+            owner.captainId ||
+            owner.lineage.parentThreadId ||
+            owner.delegatedFrom
+          )
+            return yield* reject("The local planner no longer owns this worker.");
+          yield* Effect.try({
+            try: () =>
+              Captain.transaction(policy, (db) =>
+                Captain.requirePolicy(
+                  !db.prepare("SELECT 1 FROM topic WHERE worker=?").get(thread.id),
+                  "Published results require sealed evidence and release.",
+                ),
+              ),
+            catch: (error) => reject(Captain.reason(error)),
+          });
+          actor = { environmentId: EnvironmentId.make(policy.env), threadId: owner.id };
+        }
+        receipt = {
+          ...actor,
+          runId: latest.id,
+          reason: review.reason,
+          at: DateTime.formatIso(yield* DateTime.now),
+        };
+      }
       const blockingRequestExists = pendingRequests.some(
         (request) => request.kind !== "user_input" || request.responseCapability.type !== "message",
       );
@@ -6144,7 +6309,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       if (
-        origin === "auto-settle" &&
+        (review || origin === "auto-settle") &&
         (yield* delegateCommandHoldsSettlement(thread, projection).pipe(mapDispatchError(command)))
       ) {
         return yield* new OrchestratorDispatchError({
@@ -6324,7 +6489,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     if (
       command.type !== "thread.archive" &&
-      command.type !== "thread.settle" &&
+      (command.type !== "thread.settle" || review) &&
       liveSessions.length > 0
     ) {
       // Detaching ends a started turn, which may never report completion. Only a workspace
@@ -6365,7 +6530,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
         .pipe(mapDispatchError(command));
       for (const session of liveSessions) {
-        if (yield* sessionHasBackgroundWork(session, providerThreads)) {
+        if (
+          yield* sessionHasBackgroundWork(session, providerThreads, {
+            includeDetachedCommands: !!review,
+          })
+        ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -6560,6 +6729,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             thread.settledOverride === "settled" && thread.settledAt !== null && !wasPinned;
           return {
             ...thread,
+            captainReview: receipt ?? (alreadySettled ? thread.captainReview : undefined),
             settledOverride: "settled",
             settledAt: alreadySettled ? thread.settledAt : (command.settledAt ?? now),
             // Settled threads refuse recovery, so an armed resume would stay hidden until un-settled.
@@ -6586,6 +6756,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const alreadyPinnedActive = thread.settledOverride === "active";
           return {
             ...thread,
+            captainReview: undefined,
             settledOverride: "active",
             settledAt: null,
             unsettledAt: alreadyPinnedActive
@@ -6636,7 +6807,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             settledOverride:
               thread.settledOverride === "settled" ? "active" : thread.settledOverride,
             settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
-            ...(thread.settledOverride === "settled" ? { unsettledAt: now } : {}),
+            ...(thread.settledOverride === "settled"
+              ? { unsettledAt: now, captainReview: undefined }
+              : {}),
             snoozedUntil: null,
             snoozedAt: null,
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
@@ -6697,7 +6870,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               updatedAt: changedAt,
               captainTagsChangedAtMs: DateTime.toEpochMillis(changedAt),
               ...(reopen && thread.settledOverride === "settled"
-                ? { settledAt: null, settledOverride: null, unsettledAt: now }
+                ? {
+                    settledAt: null,
+                    settledOverride: null,
+                    unsettledAt: now,
+                    captainReview: undefined,
+                  }
                 : {}),
               ...(reopen && command.tag.startsWith("action:")
                 ? { snoozedUntil: null, snoozedAt: null }
@@ -9491,6 +9669,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const now = yield* DateTime.now;
       const thread: OrchestrationV2AppThread = {
         ...projection.thread,
+        captainReview: undefined,
         settledOverride: null,
         settledAt: null,
         unsettledAt:
@@ -20459,13 +20638,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // Check the invocation's authority before queue side effects and fence
     // the final write against handoffs while the command is being planned.
+    const reviewed = command.type === "thread.settle" ? yield* Captain.ReviewFinish : undefined;
     const snapshot =
       command.type === "message.dispatch" ||
       command.type === "queued-message.promote-to-steer" ||
       command.type === "queued-run.edit" ||
       command.type === "queued-run.cancel" ||
       command.type === "queued-run.reorder" ||
-      command.type === "thread.tag.set"
+      command.type === "thread.tag.set" ||
+      reviewed
         ? yield* Captain.WriteSnapshot
         : undefined;
     const stale = () =>
@@ -20478,9 +20659,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       current.mode === "active"
         ? snapshot?.pilot?.mode === "active" &&
           current.mailbox === snapshot.pilot.mailbox &&
+          (command.type !== "thread.settle" ||
+            Equal.equals(current.followUps, snapshot.pilot.followUps)) &&
           Equal.equals(current.roster, snapshot.pilot.roster)
         : snapshot?.pilot?.mode !== "active";
-    if (snapshot && !stillCurrent(yield* pilotSettings)) return yield* stale();
+    if ((reviewed && !snapshot) || (snapshot && !stillCurrent(yield* pilotSettings)))
+      return yield* stale();
 
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
@@ -20770,6 +20954,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .withSettingsSnapshot((current) =>
             Effect.gen(function* () {
               if (!stillCurrent(current.captainPilot)) return yield* stale();
+              if (reviewed) {
+                // All thread locks are still held. Probes while planning can take time.
+                const worker = yield* projectionStore
+                  .getThread(reviewed.worker)
+                  .pipe(Effect.mapError(rejected));
+                if (reviewed.local) {
+                  const owner = yield* projectionStore
+                    .getThreadShell(reviewed.local.threadId)
+                    .pipe(Effect.mapError(rejected));
+                  if (
+                    !owner ||
+                    owner.activeRunId !== reviewed.local.runId ||
+                    (yield* projectionStore
+                      .hasRunInterruptRequest(owner.id, reviewed.local.runId)
+                      .pipe(Effect.mapError(rejected))) ||
+                    owner.archivedAt ||
+                    owner.deletedAt ||
+                    owner.settledAt
+                  )
+                    return yield* stale();
+                }
+                if (
+                  !Equal.equals(worker.updatedAt, reviewed.updatedAt) ||
+                  !Equal.equals(cascadeIds, yield* liveNestedThreadIds(worker.id)) ||
+                  (yield* nestedRequestPending(worker.id, true)) ||
+                  (yield* reviewed.terminalBusy)
+                )
+                  return yield* rejected("Worker activity changed. Check the result again.");
+                if (
+                  worker.worktreePath &&
+                  (yield* fileSystem
+                    .readDirectory(worker.worktreePath)
+                    .pipe(Effect.mapError(rejected))).length
+                )
+                  return yield* rejected(
+                    "The worker directory is not empty. Keep this worker open.",
+                  );
+              }
               return yield* commit;
             }),
           )
@@ -21009,6 +21231,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    if (command.type === "thread.settle") {
+      const review = yield* Captain.ReviewFinish;
+      if (review) {
+        // A registered local planner is a root. As for deletion, lock ancestors first.
+        const actor = review.local?.threadId;
+        const locked = threadDispatch.withLock(
+          command.threadId,
+          liveNestedThreadIds(command.threadId).pipe(
+            Effect.flatMap((ids) =>
+              ids
+                .filter((id) => id !== actor)
+                .reduceRight(
+                  (next, id) => threadDispatch.withLock(id, next),
+                  dispatchWithReceiptEffect(command, ids),
+                ),
+            ),
+          ),
+        );
+        return yield* actor && actor !== command.threadId
+          ? threadDispatch.withLock(actor, locked)
+          : locked;
+      }
+    }
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(

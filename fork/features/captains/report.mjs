@@ -73,6 +73,21 @@ section(
       JSON.parse(t.tags ?? "[]").join(", "),
     ]),
 );
+section(
+  "Reviewed settlements",
+  read(NodePath.join(root, "statev2.sqlite"), (db) =>
+    db
+      .prepare(`select thread_id, json_extract(payload_json,'$.captainReview') review
+      from orchestration_v2_projection_threads
+      where deleted_at is null and json_extract(payload_json,'$.settledAt') is not null
+        and json_extract(payload_json,'$.captainReview') is not null order by updated_at desc`)
+      .all()
+      .map(({ thread_id, review }) => {
+        const r = JSON.parse(review);
+        return [r.at, thread_id, r.runId, r.environmentId, r.threadId, r.reason];
+      }),
+  ),
+);
 const path = file + ".captains.sqlite";
 if (!NodeFS.existsSync(path)) console.log("\nMailbox has not been initialized.");
 else

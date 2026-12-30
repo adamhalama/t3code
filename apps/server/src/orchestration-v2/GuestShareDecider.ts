@@ -187,6 +187,7 @@ export function decideGuestShareCommand(input: {
         ? Result.succeed({
             ...thread,
             guestShare,
+            captainReview: undefined,
             settledOverride: null,
             settledAt: null,
             unsettledAt: now,

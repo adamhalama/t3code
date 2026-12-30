@@ -1,3 +1,4 @@
+import { TerminalManager } from "../../../terminal/Manager.ts";
 import { ThreadTag } from "@t3tools/contracts/threadTags";
 import { MailInput } from "../../../orchestration-v2/CaptainMailbox.ts";
 import {
@@ -49,7 +50,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it.",
+    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it. Only a live owning planner may review_finish an agent worker without PR links or structured obligations. Read the final result and verify completion and saved work first. Supply threadId, expectedRunId (latestRunId), expectedUpdatedAt (updatedAt) from t3_thread_read and a short reason without private details. Re-read after a refusal.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -59,12 +60,16 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "snooze",
       "unsnooze",
       "settle",
+      "review_finish",
       "unsettle",
       "archive",
       "unarchive",
       "mark_unread",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    expectedRunId: Schema.optional(RunId),
+    expectedUpdatedAt: Schema.optional(IsoDateTime),
+    reason: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(500))),
   }),
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,
@@ -77,6 +82,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     SecureRandom.SecureRandom,
+    TerminalManager,
   ],
 })
   .annotate(Tool.Title, "Organize a thread")

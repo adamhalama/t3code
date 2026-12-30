@@ -11,6 +11,7 @@ import type {
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
+import { installWindowsCapsLayer } from "./window/WindowsCapsLayer.ts";
 import * as IpcChannels from "./ipc/channels.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
 
@@ -47,6 +48,11 @@ try {
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Electron exposes the client platform in its sandboxed preload process.
 const clientPlatform = process.platform;
+
+// fork: keep lock restoration private to the isolated preload.
+if (clientPlatform === "win32") {
+  installWindowsCapsLayer((on) => ipcRenderer.send(IpcChannels.RESTORE_CAPS_LOCK_CHANNEL, on));
+}
 
 if (clientPlatform === "darwin") {
   // Native buttons ignore Chromium zoom; reserve native points even after reload.

@@ -16,4 +16,13 @@ in the composer until the next send. If the exact model or instance is
 unavailable, the selection stays put. Open the picker to choose another model.
 
 On Mac, the matching Karabiner preset sends these chords from **Caps + F**
-plus the letter. Windows needs no remapping software.
+plus the letter.
+
+In the Windows desktop app, hold **Caps + F** and tap the same letters.
+**J** lowers reasoning effort and **K** raises it. Tap **Caps + F** alone
+for the effort picker or **Caps + M** for the model picker.
+
+Windows toggles Caps Lock on keydown. Release Caps in the T3 window and
+T3 restores the previous state after a shortcut. If you switch apps before
+releasing Caps, check the lock state. T3 avoids sending keys into another app.
+Pressing Caps alone still toggles it normally. No remapper is needed.

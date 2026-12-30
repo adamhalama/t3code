@@ -2,14 +2,14 @@ import { isElementOfAnyWindow } from "../lib/ownerWindow";
 
 // Match physical keys because Option changes event.key on macOS.
 // Instance IDs keep planner accounts and direct Gemini out of the rotation.
-const favorites = new Map([
+export const composerFavorites = new Map([
   ["KeyA", { instanceId: "codex", model: "gpt-6.3-astra" }],
   ["KeyS", { instanceId: "codex", model: "gpt-6.2-sol" }],
   ["KeyO", { instanceId: "claudeAgent", model: "claude-opus-5-6" }],
   ["KeyN", { instanceId: "antigravity-proxy", model: "gemini-4-neon" }],
 ]);
 
-export function composerFavorite(event: KeyboardEvent) {
+export function isComposerFavoriteShortcut(event: KeyboardEvent) {
   if (
     !event.ctrlKey ||
     !event.altKey ||
@@ -23,5 +23,5 @@ export function composerFavorite(event: KeyboardEvent) {
     event.target.closest("[data-side-chat-pane]")
   )
     return;
-  return favorites.get(event.code);
+  return composerFavorites.has(event.code);
 }

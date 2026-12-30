@@ -15,7 +15,7 @@ import {
   runtimeModeDenial,
 } from "./runtimeModeConfig";
 // fork: direct model shortcuts
-import { composerFavorite } from "../../fork/modelShortcuts";
+import { isComposerFavoriteShortcut, composerFavorites } from "../../fork/modelShortcuts";
 import { useIsClientHostEnvironment } from "../../state/clientHostEnvironment";
 import { isProviderInstancePickerReady } from "../../providerInstances";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
@@ -4447,52 +4447,74 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : shortcutLabelForCommand(keybindings, "thread.stop", {
         context: { composerEmpty: true, turnRunning: true },
       });
+  // fork: the Windows preload must leave typing alone outside eligible composers.
+  const hasDraftSession = useComposerDraftStore(
+    (store) => store.getDraftSessionByRef(routeThreadRef) !== null,
+  );
+  const composerShortcutsEnabled =
+    isClientHost &&
+    routeKind === "server" &&
+    !hasDraftSession &&
+    !!activeThread &&
+    !activeThread.lineage.sideChat &&
+    !composerMenusClosed &&
+    !isComposerModelPickerOpen &&
+    !isSendBusy &&
+    !providerCatalogPending &&
+    pendingUserInputs.length === 0 &&
+    !isEditingQueuedMessage;
+  const runComposerShortcut = useStableCallback((code: string) => {
+    if (!composerShortcutsEnabled) return;
+    switch (code) {
+      case "KeyM":
+        return composerRef.current?.toggleModelPicker();
+      case "KeyF":
+        return composerRef.current?.openControl("composer.effort");
+      case "KeyJ":
+        return composerRef.current?.stepReasoningEffort(-1);
+      case "KeyK":
+        return composerRef.current?.stepReasoningEffort(1);
+    }
+    const favorite = composerFavorites.get(code);
+    if (!favorite) return;
+    const entry = providerInstanceEntries.find((item) => item.instanceId === favorite.instanceId);
+    if (!entry || !isProviderInstancePickerReady(entry)) return;
+    if (
+      lockedProvider &&
+      (entry.driverKind !== lockedProvider ||
+        (lockedContinuationGroupKey && entry.continuationGroupKey !== lockedContinuationGroupKey))
+    )
+      return;
+    const option = modelOptionsByInstance
+      .get(entry.instanceId)
+      ?.find((item) => item.slug === favorite.model);
+    if (!option || option.isUnavailable || getModelDisabledReason(entry.instanceId, option.slug))
+      return;
+    onProviderModelSelect(entry.instanceId, option.slug);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listen for Windows preload shortcuts while this composer is mounted
+  useEffect(() => {
+    const form = composerFormRef.current;
+    if (!form) return;
+    function onShortcut(event: Event) {
+      if (event instanceof CustomEvent && typeof event.detail === "string") {
+        runComposerShortcut(event.detail);
+      }
+    }
+    form.addEventListener("t3:composerShortcut", onShortcut);
+    return () => form.removeEventListener("t3:composerShortcut", onShortcut);
+  }, [runComposerShortcut]);
+
   const composerForm = (
     <form
       ref={composerFormRef}
+      data-caps-layer={composerShortcutsEnabled ? "" : undefined}
       onSubmit={submitComposerStable}
-      // fork: use the same selection path as a click in the model picker.
       onKeyDownCapture={(event) => {
-        const favorite = composerFavorite(event.nativeEvent);
-        if (!favorite) return;
+        if (!isComposerFavoriteShortcut(event.nativeEvent)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (
-          event.repeat ||
-          composerMenusClosed ||
-          isComposerModelPickerOpen ||
-          isSendBusy ||
-          providerCatalogPending ||
-          pendingUserInputs.length > 0 ||
-          isEditingQueuedMessage ||
-          !isClientHost ||
-          !activeThread ||
-          activeThread.lineage.sideChat ||
-          routeKind === "draft" ||
-          useComposerDraftStore.getState().getDraftSessionByRef(routeThreadRef) !== null
-        )
-          return;
-        const entry = providerInstanceEntries.find(
-          (item) => item.instanceId === favorite.instanceId,
-        );
-        if (!entry || !isProviderInstancePickerReady(entry)) return;
-        if (
-          lockedProvider &&
-          (entry.driverKind !== lockedProvider ||
-            (lockedContinuationGroupKey &&
-              entry.continuationGroupKey !== lockedContinuationGroupKey))
-        )
-          return;
-        const option = modelOptionsByInstance
-          .get(entry.instanceId)
-          ?.find((item) => item.slug === favorite.model);
-        if (
-          !option ||
-          option.isUnavailable ||
-          getModelDisabledReason(entry.instanceId, option.slug)
-        )
-          return;
-        onProviderModelSelect(entry.instanceId, option.slug);
+        if (!event.repeat) runComposerShortcut(event.code);
       }}
       onKeyDown={(event) => {
         if (

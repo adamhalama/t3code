@@ -28,6 +28,7 @@ import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import { getDesktopOrigin, getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
+import { installCapsLockRestore } from "../electron/WindowsCapsLock.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import {
   MENU_ACTION_CHANNEL,
@@ -941,6 +942,12 @@ export const make = Effect.gen(function* () {
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
     window.webContents.on("did-navigate", closeThreadPopouts);
+    // fork: scoped to the main app window.
+    if (environment.platform === "win32") {
+      installCapsLockRestore(window, (cause) => {
+        runFork(logWindowWarning("failed to restore Caps Lock", { cause }));
+      });
+    }
     const altMenuTap =
       environment.platform === "darwin"
         ? undefined

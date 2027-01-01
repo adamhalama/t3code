@@ -4453,8 +4453,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const composerShortcutsEnabled =
     isClientHost &&
-    routeKind === "server" &&
-    !hasDraftSession &&
+    (routeKind === "draft" ? multipleModelSelections === null : !hasDraftSession) &&
     !!activeThread &&
     !activeThread.lineage.sideChat &&
     !composerMenusClosed &&

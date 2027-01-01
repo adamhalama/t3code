@@ -58,21 +58,16 @@ type Thread = {
   agent: number;
   idle: string | null;
   stale: number;
-  failedCi: number;
   status: string | null;
 };
 
 // Mirror isListedThreadLineage. Nested work is represented by its parent.
 const listed = (sql: SqlClient.SqlClient) => sql`
   t.deleted_at IS NULL AND t.archived_at IS NULL
+  AND t.payload_json->>'$.delegatedFrom' IS NULL
   AND t.payload_json->>'$.lineage.relationshipToParent' IS NOT 'subagent'
   AND t.payload_json->>'$.lineage.sideChat' IS NOT 1 AND t.payload_json->>'$.lineage.workflowStep' IS NOT 1
   AND t.payload_json->>'$.handoff.state' IS NOT 'departed'`;
-
-// Only report explicit links. Stack discovery can add unrelated PRs and
-// settled snapshots may stop refreshing, so these are last-known states.
-const openPr = (sql: SqlClient.SqlClient) => sql`
-  value->>'$.source' IN ('created','agent','manual') AND value->>'$.snapshot.state'='open'`;
 
 // Look at the first user dispatch, not a title or a later mention. Only IDs
 // leave SQLite. Keep the token boundary in sync with isPlannerCommand.
@@ -110,7 +105,6 @@ const recentSettlements = (sql: SqlClient.SqlClient, cutoff: string, since: stri
   sql<{
     id: string;
     automatic: number;
-    open: number;
     protectedThread: number;
     ownedPr: number;
     owner: string | null;
@@ -118,7 +112,6 @@ const recentSettlements = (sql: SqlClient.SqlClient, cutoff: string, since: stri
     linked: number;
   }>`
     SELECT t.thread_id id, c.command_type='thread.auto-settle' AND c.accepted_at>=${since} automatic,
-      EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.pullRequests') WHERE ${openPr(sql)}) open,
       (t.payload_json->>'$.createdBy'='user' OR
         json_array_length(t.payload_json,'$.pullRequests') > 0 OR t.payload_json->>'$.linkedPullRequest' IS NOT NULL OR
         t.payload_json->>'$.branchPullRequest' IS NOT NULL) protectedThread,
@@ -164,8 +157,6 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
         t.payload_json->>'$.settledAt' IS NOT NULL OR t.payload_json->>'$.settledOverride' IS 'settled' settled,
         coalesce(t.payload_json->'$.tags','[]') tags,
         t.payload_json->>'$.createdBy'='agent' agent,
-        EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.pullRequests')
-          WHERE ${openPr(sql)} AND value->>'$.snapshot.checksState'='failing') failedCi,
         r.status status,CASE WHEN r.status='completed'
           AND t.payload_json->>'$.settledOverride' IS NULL AND t.payload_json->>'$.pinnedAt' IS NULL
           AND t.payload_json->>'$.autoSettleDisabledAt' IS NULL
@@ -190,7 +181,7 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
       WHERE ${listed(sql)} AND
         (t.payload_json->>'$.captainId' IS NOT NULL OR t.payload_json->>'$.linkedCaptain' IS NOT NULL
          OR (t.payload_json->>'$.settledAt' IS NULL AND t.payload_json->>'$.settledOverride' IS NOT 'settled'
-             AND (t.payload_json->>'$.createdBy'='agent' OR json_array_length(t.payload_json,'$.pullRequests')>0))
+             AND t.payload_json->>'$.createdBy'='agent')
          OR t.thread_id IN (SELECT value FROM json_each(${ids(pilot.roster.map((p) => p.captain))})))
     `;
         // Independent of the delivery loop. A healthy mailbox can be empty because
@@ -238,7 +229,6 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
     if (owners.get(t.id)?.project !== t.project) add("missing-planner", t.id);
   }
   for (const t of settled) {
-    if (t.open) add("settled-open-pr", t.id);
     if (!t.automatic) continue;
     if (
       t.linked ||
@@ -250,7 +240,6 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
   }
   for (const t of threads) {
     if (t.settled) continue;
-    if (t.failedCi) add("failed-ci", t.id);
     const tags = tagsOf(t.tags);
     const idle =
       t.idle &&
@@ -353,18 +342,12 @@ export const checkCaptainHealth = Effect.fn("Captain.checkHealth")(function* (
     )
       add("offline", owner.captain);
   }
-  // Read an existing mailbox without bootstrapping it on upgrade.
-  const inbox = db
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='captain_inbox_v3'")
-    .get()
-    ? "captain_inbox_v3"
-    : "captain_inbox_v2";
   for (const row of db
     .prepare(`WITH attempts AS (
       SELECT j.value item, count(*) tries, max(n.at) last, max(n.status IN ('reserved','uncertain')) uncertain
       FROM notice n,json_each(n.items) j WHERE n.status!='skipped' GROUP BY j.value)
     SELECT m.recipient,a.uncertain,count(*) n
-    FROM attempts a JOIN ${inbox} m ON m.id=a.item
+    FROM attempts a JOIN captain_inbox_v2 m ON m.id=a.item
     WHERE (m.state='open' OR (m.state='claimed' AND m.deadline<=?))
       AND (m.until_at IS NULL OR m.until_at>?) AND (a.tries>=3 OR a.uncertain)
       AND a.last<=? GROUP BY m.recipient,a.uncertain`)

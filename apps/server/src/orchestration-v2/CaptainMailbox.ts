@@ -3,7 +3,6 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import type * as NodeSqlite from "node:sqlite";
 import { expire, endGrant } from "./CaptainStore.ts";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { type PilotThread, representsCaptain, captainBinding } from "@t3tools/contracts/threadTags";
@@ -132,6 +131,19 @@ export function leaveNote(
   });
 }
 
+// Existing conversations may have cached the tool schema. Use the existing
+// review text so they can record an outcome without restarting the planner.
+const checkWorker =
+  "Read the worker with t3_thread_read. Use environmentId when supplied for worker tools. " +
+  "If settled, snoozed, archived or latestRunId differs from card.run, leave the worker untouched. Ack here with request, claim, digest and 'held: ' plus the reason. " +
+  "Otherwise, for a required user decision add an action tag via t3_thread_tag before ack. ";
+
+export const workerReviewSteps =
+  checkWorker +
+  "Only for verified, saved, eligible work with no pending decision, use t3_thread_organize review_finish with expectedRunId = card.run, expectedUpdatedAt = thread.updatedAt and reason. " +
+  "Keep uncertain, PR, branch or structured work on its normal path. " +
+  "Ack here with request, claim, digest and a reason prefixed 'finished: ' after settlement, 'needs_user: ' after flagging or 'held: ' otherwise. Ack alone never settles work.";
+
 export function mail(
   p: Policy,
   env: string,
@@ -159,10 +171,6 @@ export function mail(
     if (action === "accept" || (action === "ask" && objective)) {
       who = identity(
         db.prepare("SELECT lead FROM objective WHERE id=?").get(objective ?? "")?.lead,
-      );
-    } else if (action === "ack" && key.startsWith("ci:")) {
-      who = identity(
-        db.prepare("SELECT recipient FROM mail WHERE id=?").get("ci/" + key.slice(3))?.recipient,
       );
     } else if (action === "ack" && key.startsWith("note:")) {
       who = identity(
@@ -217,15 +225,6 @@ export function mail(
         .all(subject)
         .map((row) => row.id);
     const ok = { recorded: true };
-    if (action === "ack" && key.startsWith("ci:")) {
-      const id = "ci/" + key.slice(3);
-      const alert = db
-        .prepare("SELECT state FROM mail WHERE id=? AND kind='ci' AND recipient=?")
-        .get(id, who);
-      check(alert, "unknown CI alert.");
-      if (alert.state !== "archived" && alert.state !== "cancelled") consume(id);
-      return ok;
-    }
     if (action === "ack" && key.startsWith("note:")) {
       const id = "note/" + key.slice(5);
       const note = db
@@ -237,11 +236,16 @@ export function mail(
     }
     if (action === "ack" && key.startsWith("worker:")) {
       const row = db
-        .prepare("SELECT run FROM worker_result WHERE id=? AND recipient=?")
+        .prepare("SELECT run,status FROM worker_result WHERE id=? AND recipient=?")
         .get(key, who);
-      check(row && digest === row.run && text?.trim(), "wrong worker receipt or missing review.");
+      check(
+        row && digest === row.run && text && text.trim(),
+        "wrong worker receipt or missing review.",
+      );
       if (db.prepare("SELECT 1 FROM mail WHERE id=? AND state='archived'").get("result/" + key))
         return ok;
+      if (row.status === "completed")
+        check(/^(finished|needs_user|held):\s*\S/i.test(text), workerReviewSteps);
       consume("result/" + key);
       event("confirmed", key, text);
       return ok;
@@ -331,7 +335,7 @@ export function mail(
     if (action === "pull") {
       const items = db
         .prepare(
-          "SELECT id,claims,state,recipient FROM captain_inbox_v3 WHERE recipient IN (SELECT value FROM json_each(?)) AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
+          "SELECT id,claims,state,recipient FROM captain_inbox_v2 WHERE recipient IN (SELECT value FROM json_each(?)) AND (until_at IS NULL OR until_at>?) AND ((state='open' AND available<=?) OR (state='claimed' AND deadline>?)) ORDER BY posted,id",
         )
         .all(recipients, now, now, now);
       return items.map((m) => {
@@ -343,23 +347,6 @@ export function mail(
           event("read", String(m.id), String(Number(m.claims) + 1));
         }
         const id = String(m.id).slice(String(m.id).indexOf("/") + 1);
-        if (String(m.id).startsWith("ci/")) {
-          const alert = db
-            .prepare(
-              "SELECT environment AS environmentId, worker, pr AS pullRequest FROM ci_alert WHERE id=? AND recipient=?",
-            )
-            .get(id, m.recipient!);
-          return {
-            id: m.id,
-            claim: Number(m.claims) + Number(m.state === "open"),
-            card: {
-              kind: "failed-ci",
-              request: "ci:" + id,
-              ...alert,
-              next: "Verify the worker and current PR checks before acting. A failed check can be infrastructure. Ack with request and claim only archives this alert.",
-            },
-          };
-        }
         if (String(m.id).startsWith("note/")) {
           const note = db
             .prepare(
@@ -381,7 +368,7 @@ export function mail(
         const card = String(m.id).startsWith("result/")
           ? db
               .prepare(
-                "SELECT id AS request,worker,run,status,run AS digest,'Read worker and check this run. Use t3_thread_tag for any human action, then ack with request, claim, digest and review text.' AS next FROM worker_result WHERE id=? AND recipient=?",
+                "SELECT id AS request,worker,run,status,run AS digest FROM worker_result WHERE id=? AND recipient=?",
               )
               .get(id, m.recipient!)
           : String(m.id).startsWith("offer/")
@@ -402,11 +389,15 @@ export function mail(
         return {
           ...(card
             ? {
-                card: remote
+                card: String(m.id).startsWith("result/")
                   ? {
                       ...card,
                       ...remote,
-                      next: "Use environmentId with t3_thread_read for this run and t3_thread_tag for human actions, then ack here.",
+                      next:
+                        card.status === "completed"
+                          ? workerReviewSteps
+                          : checkWorker +
+                            "Leave unfinished work open. Ack here with request, claim, digest and review text.",
                     }
                   : card,
               }
@@ -617,56 +608,12 @@ export function mail(
   });
 }
 
-// Only the existing PR sync reads the forge. Replaying a snapshot must not
-// reopen an acknowledged alert, even after a restart or a captain handoff.
-function reconcileChecks(
-  db: NodeSqlite.DatabaseSync,
-  environment: string,
-  worker: string,
-  recipient: string,
-  failed: readonly string[],
-  unconfirmed: readonly string[],
-  now: number,
-) {
-  const pending = new Set(failed);
-  for (const a of db
-    .prepare("SELECT id,pr FROM ci_alert WHERE environment=? AND worker=? AND active=1")
-    .all(environment, worker)) {
-    if (pending.delete(String(a.pr)) || unconfirmed.includes(String(a.pr))) continue;
-    db.prepare("UPDATE ci_alert SET active=0 WHERE id=?").run(a.id!);
-    db.prepare(
-      "UPDATE mail SET state='cancelled',deadline=NULL WHERE id=? AND state IN ('claimed','open')",
-    ).run("ci/" + a.id);
-  }
-  for (const pr of pending) {
-    const id =
-      "ci/" +
-      db
-        .prepare("INSERT INTO ci_alert(environment,worker,pr,recipient,active) VALUES(?,?,?,?,1)")
-        .run(environment, worker, pr, recipient).lastInsertRowid;
-    db.prepare(
-      "INSERT INTO mail(id,recipient,kind,posted,state,available) VALUES(?,?,'ci',?,'open',?)",
-    ).run(id, recipient, now, now);
-    db.prepare("INSERT INTO event(at,actor,kind,item,detail) VALUES(?,'Mailbox','posted',?,?)").run(
-      now,
-      id,
-      recipient,
-    );
-  }
-}
-
-export type WorkerChecks = {
-  worker: string;
-  captain: string;
-  closed: 0 | 1;
-  failed?: readonly string[] | undefined;
-  unconfirmed?: readonly string[] | undefined;
-};
+type LinkedWorker = { worker: string; captain: string; closed: 0 | 1 };
 // A notification identifies a committed run. It is not evidence or a settlement receipt.
 export type WorkerResult = { worker: string; captain: string; run: string; status: string };
 export function deliverWorkerResults(
   p: Policy,
-  results: readonly ((WorkerResult | WorkerChecks) & {
+  results: readonly ((WorkerResult | LinkedWorker) & {
     remote?: { environment: string; ticket: string; pairedAt: string };
   })[],
   now: number,
@@ -702,21 +649,7 @@ export function deliverWorkerResults(
         }
         worker = "linked:" + environment.length + ":" + environment + ":" + worker;
       }
-      if ("closed" in result) {
-        // A peer running an older build omits the field. Omission is not recovery.
-        const failed = result.closed ? [] : result.failed;
-        if (failed)
-          reconcileChecks(
-            db,
-            result.remote?.environment ?? p.env,
-            result.worker,
-            row.name,
-            failed,
-            result.closed ? [] : (result.unconfirmed ?? []),
-            now,
-          );
-        continue;
-      }
+      if ("closed" in result) continue;
       const key = "worker:" + worker.length + ":" + worker + ":" + result.run;
       if (!insert.run(key, row.name, worker, result.run, result.status).changes) continue;
       if (result.remote)

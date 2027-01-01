@@ -81,7 +81,7 @@ export function summarizeCaptainWork(
       if (owner) owner.linked += Number(row.n);
     }
     for (const row of db
-      .prepare(`SELECT recipient, count(*) AS n FROM captain_inbox_v3
+      .prepare(`SELECT recipient, count(*) AS n FROM captain_inbox_v2
       WHERE state IN ('open','claimed') AND (until_at IS NULL OR until_at>?) GROUP BY recipient`)
       .all(now)) {
       const owner = byName(row.recipient);

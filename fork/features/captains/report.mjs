@@ -117,8 +117,7 @@ else
     );
     const view = db.prepare("select 1 from sqlite_master where type='view' and name=?");
     const inbox =
-      ["captain_inbox_v3", "captain_inbox_v2", "captain_inbox"].find((name) => view.get(name)) ??
-      "authorized_mail";
+      ["captain_inbox_v2", "captain_inbox"].find((name) => view.get(name)) ?? "authorized_mail";
     section(
       "Mail",
       db

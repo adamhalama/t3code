@@ -48,16 +48,6 @@ export function bootstrap(db: NodeSqlite.DatabaseSync, config: CaptainPilot, env
         union all
         select m.*, null as until_at from mail m join planner_note n
           on m.id='note/'||n.id and m.recipient=n.recipient and m.kind='note';
-      -- A failure has a separate lifetime from the worker run. Retain the
-      -- receipt after acknowledgement, until a fresh snapshot clears it.
-      create table if not exists ci_alert(id integer primary key, environment text not null,
-        worker text not null, pr text not null, recipient text not null, active integer not null);
-      create unique index if not exists ci_active on ci_alert(environment,worker,pr) where active=1;
-      create view if not exists captain_inbox_v3 as
-        select * from captain_inbox_v2
-        union all
-        select m.*, null as until_at from mail m join ci_alert a
-          on m.id='ci/'||a.id and m.recipient=a.recipient and m.kind='ci' and a.active=1;
       create trigger if not exists immutable_update before update on event begin select raise(abort,'immutable receipt'); end;
       create trigger if not exists immutable_delete before delete on event begin select raise(abort,'immutable receipt'); end;
       create trigger if not exists permanent before update of owner on topic begin select raise(abort,'owner is fixed'); end;

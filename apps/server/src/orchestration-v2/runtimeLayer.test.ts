@@ -3146,8 +3146,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               worker: remoteId,
               captain: caller.id,
               closed: 0,
-              failed: [],
-              unconfirmed: [],
             },
           ],
         );
@@ -3242,56 +3240,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           reason: "user",
         });
         assert.equal((yield* linked)[0]?.closed, 0);
-        // Only explicit failing links reach the owner. A peer can never read
-        // another pairing's observations, even with the same captain ID.
         for (const target of [threadId, remoteId]) {
           const worker = (yield* orchestrator.getThreadProjection(target)).thread;
-          const link = {
-            host: "github.com",
-            repository: "test/example",
-            number: 3,
-            url: "https://github.com/test/example/pull/3",
-            source: "agent" as const,
-            linkedAt: DateTime.formatIso(end),
-            stack: null,
-            snapshot: {
-              title: "test",
-              state: "open" as const,
-              checksState: "failing" as const,
-              headBranch: "feature",
-              baseBranch: "main",
-              isDraft: false,
-              updatedAt: null,
-              syncedAt: DateTime.formatIso(end),
-            },
-          };
           yield* sink.write({
             events: [
               {
                 type: "thread.metadata-updated",
-                id: EventId.make("fail-checks-" + target),
+                id: EventId.make("import-" + target),
                 threadId: target,
                 occurredAt: end,
                 payload: {
                   ...worker,
                   captainFromOrdinal: 2,
-                  pullRequests: [
-                    link,
-                    { ...link, number: 4, source: "stack" },
-                    { ...link, number: 5, snapshot: null },
-                  ],
                 },
               },
             ],
           });
         }
-        assert.deepEqual((yield* linked)[0]?.unconfirmed, ["github.com/test/example#5"]);
-        assert.deepEqual((yield* linked)[0]?.failed, ["github.com/test/example#3"]);
         assert.deepEqual(yield* store.getLinkedCaptainWorkers!("wrong", "other-machine", 0), []);
-        assert.deepEqual((yield* store.getCaptainChecks!(threadId))[0]?.failed, [
-          "github.com/test/example#3",
-        ]);
-        assert.deepEqual(yield* store.getCaptainChecks!(remoteId), []);
         assert.deepEqual(yield* store.getCaptainResults!(threadId), []);
         assert.deepEqual(yield* store.getLinkedCaptainResults!("paired", "other-machine", 0), []);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),

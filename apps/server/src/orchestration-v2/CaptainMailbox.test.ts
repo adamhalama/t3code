@@ -270,7 +270,7 @@ describe("Captain pilot", () => {
       request: "worker:3:job:done",
       digest: "done",
       claim: 1,
-      text: "verified",
+      text: "finished: verified research",
     });
     expect(f.call(atlas, { action: "pull" }, 65)).toMatchObject([{ card: { reply: "73" } }]);
     deliverWorkerResults(p, [result, { ...result, run: "later" }], 66);
@@ -366,66 +366,7 @@ describe("Captain pilot", () => {
     Captain.releasable(p, job, [run]);
     expect(() => Captain.releasable(p, job, [{ ...run, id: RunId.make("different") }])).toThrow();
   });
-  it("notifies once per failing PR after result ack, even after restart and handoff", () => {
-    using f = fixture();
-    const result = { worker: "job", captain: source.captain, run: "1", status: "completed" };
-    const sync = (failed: string[], now: number, unconfirmed: string[] = []) =>
-      deliverWorkerResults(
-        { ...f.policy },
-        [
-          result,
-          { worker: result.worker, captain: result.captain, failed, unconfirmed, closed: 0 },
-        ],
-        now,
-      );
-    sync([], 1);
-    expect(f.call(source, { action: "pull" }, 2)).toMatchObject([
-      { card: { request: "worker:3:job:1" } },
-    ]);
-    f.call(
-      source,
-      { action: "ack", request: "worker:3:job:1", digest: "1", claim: 1, text: "verified" },
-      3,
-    );
-    const a = "github.com/example/server#1",
-      b = "github.com/example/app#2";
-    sync([a], 4);
-    sync([], 5, [a]);
-    expect(f.call(atlas, { action: "pull" }, 6)).toEqual([]);
-    const card = {
-      kind: "failed-ci",
-      worker: "job",
-      environmentId: "local",
-      pullRequest: a,
-      request: "ci:1",
-    };
-    expect(f.call(source, { action: "pull" }, 6)).toMatchObject([{ claim: 1, card }]);
-    expect(() => f.call(atlas, { action: "ack", request: "ci:1", claim: 1 }, 7)).toThrow();
-    f.call(source, { action: "ack", request: "ci:1", claim: 1 }, 7);
-    sync([b], 8, [a]);
-    sync([a, b], 8);
-    expect(f.call(source, { action: "pull" }, 9)).toMatchObject([{ card: { pullRequest: b } }]);
-    sync([], 10);
-    expect(f.call(source, { action: "pull" }, 11)).toEqual([]);
-    sync([a], 12);
-    const next = { name: "next", captain: "other", project: source.project };
-    const p = Captain.live(
-      handOffCaptain({ ...pilot, roster: [source, atlas, next] }, source.captain, next.captain)!,
-      f.policy.database,
-    )!;
-    deliverWorkerResults(
-      p,
-      [{ worker: result.worker, captain: result.captain, closed: 0, failed: [a] }],
-      13,
-    );
-    const call = (input: typeof MailInput.Type) =>
-      mail(p, "local", { id: next.captain, projectId: next.project }, input, () => 14);
-    expect(call({ action: "pull" })).toMatchObject([{ card: { ...card, request: "ci:3" } }]);
-    call({ action: "ack", request: "ci:3", claim: 1 });
-    expect(call({ action: "pull" })).toEqual([]);
-  });
-
-  it("binds CI observations to a paired worker and ignores old peer omissions", () => {
+  it("ignores PR failures from earlier peer versions while tracking worker closure", () => {
     using f = fixture();
     Captain.reserveLinkedLaunch(f.policy, "peer", "ticket", "src", "pair");
     const remote = { environment: "peer", ticket: "ticket", pairedAt: "pair" };
@@ -436,23 +377,15 @@ describe("Captain pilot", () => {
       closed: 0 as const,
       failed: ["github.com/example/app#2"],
     };
-    deliverWorkerResults(f.policy, [{ ...row, remote: { ...remote, pairedAt: "old" } }], 1);
+    deliverWorkerResults(f.policy, [row], 1);
     expect(f.call(source, { action: "pull" }, 2)).toEqual([]);
-    deliverWorkerResults(
-      f.policy,
-      [
-        row,
-        { ...row, worker: "impostor" },
-        { ...row, failed: undefined },
-        { ...row, failed: [], unconfirmed: row.failed },
-      ],
-      3,
-    );
-    expect(f.call(source, { action: "pull" }, 4)).toMatchObject([
-      { card: { kind: "failed-ci", worker: "job", environmentId: "peer" } },
-    ]);
-    deliverWorkerResults(f.policy, [{ ...row, closed: 1 }], 5);
-    expect(f.call(source, { action: "pull" }, 6)).toEqual([]);
+    deliverWorkerResults(f.policy, [{ ...row, closed: 1 }], 3);
+    expect(
+      Captain.transaction(
+        f.policy,
+        (db) => db.prepare("SELECT ticket FROM linked_closed").get()?.ticket,
+      ),
+    ).toBe("ticket");
   });
 
   it("reconciles one result per worker run, across restart and without peer access", () => {
@@ -473,10 +406,14 @@ describe("Captain pilot", () => {
       request: "worker:13:other-project:run:1",
       digest: "run:1",
       claim: 1,
-      text: "checked output",
+      text: "held: open PR",
     };
     expect(() => f.call(atlas, ack, 63)).toThrow();
     expect(() => f.call(source, { ...ack, digest: "run:2" }, 63)).toThrow();
+    expect(() => f.call(source, { ...ack, text: "checked output" }, 63)).toThrow(/review_finish/);
+    expect(f.call(source, { action: "pull" }, 63)).toMatchObject([
+      { claim: 1, card: { next: expect.stringContaining("review_finish") } },
+    ]);
     expect(f.call(source, ack, 63)).toEqual({ recorded: true });
     deliverWorkerResults(f.policy, [result, { ...result, run: "run:2", status: "failed" }], 64);
     expect(f.call(source, { action: "pull" }, 65)).toMatchObject([
@@ -521,7 +458,13 @@ describe("Captain pilot", () => {
     expect(
       f.call(
         source,
-        { action: "ack", request, claim: 1, digest: "done", text: "checked remote result" },
+        {
+          action: "ack",
+          request,
+          claim: 1,
+          digest: "done",
+          text: "needs_user: requested approval",
+        },
         4,
       ),
     ).toEqual({ recorded: true });

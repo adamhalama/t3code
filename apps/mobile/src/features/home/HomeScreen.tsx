@@ -1,4 +1,8 @@
-import { captainHealthRows, plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
+import {
+  captainHealthPanel,
+  captainHealthRows,
+  plannerWarnings,
+} from "@t3tools/client-runtime/state/captainPlacement";
 // fork: outstanding planner work stays visible even when the settled shelf is collapsed.
 import { CaptainHealth } from "./CaptainHealth";
 import { environmentThreadShells } from "../../state/threads";
@@ -1107,9 +1111,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
-      {health.map((row) => (
-        <CaptainHealth key={row.environmentId} row={row} onOpenThread={props.onOpenThread} />
-      ))}
+      <CaptainHealth panel={captainHealthPanel(health, m)} onOpenThread={props.onOpenThread} />
       {warnings.map((row) => (
         <Pressable
           key={row.key}

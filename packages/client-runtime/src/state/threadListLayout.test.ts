@@ -1,5 +1,7 @@
 import {
   captainHealthRows,
+  captainHealthPanel,
+  captainHealthLines,
   plannerWarnings,
   captainFeedback,
   isNewCaptainAudit,
@@ -193,6 +195,24 @@ describe("planner visibility", () => {
         Date.parse(NOW) + minutes * 60_000,
         mSource,
       );
+    expect(
+      captainHealthSummary(
+        {
+          ...monitoring,
+          captainHealth: {
+            ...monitoring.captainHealth,
+            auditFailed: true,
+            issues: [{ kind: "unavailable", count: 1 }],
+          },
+        },
+        Date.parse(NOW),
+        mSource,
+      ),
+    ).toMatchObject({
+      status: "urgent",
+      coverage: "Health check unavailable",
+      detail: "Health check unavailable",
+    });
     expect(check(60)).toMatchObject({ status: "healthy", issues: [] });
     expect(check(91)).toMatchObject({
       status: "unknown",
@@ -201,6 +221,59 @@ describe("planner visibility", () => {
     expect(check(5, true)).toMatchObject({
       status: "urgent",
       issues: [{ label: "Weekly audit failed" }],
+    });
+  });
+  it("groups checks across machines without merging thread links or losing unnamed counts", () => {
+    const ids = [environment, EnvironmentId.make("peer")];
+    const panel = (connected = ids, warning = false) =>
+      captainHealthPanel(
+        captainHealthRows(
+          new Map(
+            ids.map((id) => [
+              id,
+              {
+                environment: { label: id },
+                settings: {
+                  ...monitoring,
+                  captainHealth: {
+                    ...monitoring.captainHealth,
+                    issues: [
+                      { kind: "failed-ci" as const, thread: "one", count: 1 },
+                      { kind: "failed-ci" as const, count: 2 },
+                      ...(warning ? [{ kind: "uncertain" as const, count: 1 }] : []),
+                    ],
+                  },
+                },
+              },
+            ]),
+          ),
+          Date.parse(NOW),
+          mSource,
+          ids.map((environmentId) => ({ environmentId, projectIds: null })),
+          new Set(),
+          ids.map((environmentId) => ({ ...active!, environmentId, id: ThreadId.make("one") })),
+          [],
+          connected,
+        ),
+        mSource,
+      )!;
+    const fresh = panel();
+    expect(fresh).toMatchObject({
+      status: "routine",
+      totals: { planners: 2, workers: 2 },
+      groups: [{ kind: "failed-ci", count: 6, expanded: false }],
+    });
+    expect(captainHealthLines(fresh, null).some((line) => line.target)).toBe(false);
+    expect(captainHealthLines(fresh, "failed-ci").flatMap((line) => line.target ?? [])).toEqual(
+      ids.map((environmentId) => ({ environmentId, threadId: "one" })),
+    );
+    expect(panel([environment], true)).toMatchObject({
+      status: "warning",
+      totals: null,
+      groups: [
+        { kind: "uncertain", expanded: true },
+        { kind: "failed-ci", count: 3 },
+      ],
     });
   });
   it("only links visible loaded issues from the matching machine and project", () => {

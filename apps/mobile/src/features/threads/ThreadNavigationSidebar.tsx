@@ -47,7 +47,10 @@ import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { CaptainHealth } from "../home/CaptainHealth";
-import { captainHealthRows } from "@t3tools/client-runtime/state/captainPlacement";
+import {
+  captainHealthPanel,
+  captainHealthRows,
+} from "@t3tools/client-runtime/state/captainPlacement";
 import { useProjects, useServerConfigs } from "../../state/entities";
 import {
   environmentThreadShells,
@@ -450,11 +453,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         searchEnvironmentIds,
       );
   const healthHeader = health.length ? (
-    <>
-      {health.map((row) => (
-        <CaptainHealth key={row.environmentId} row={row} onOpenThread={props.onOpenThread} />
-      ))}
-    </>
+    <CaptainHealth panel={captainHealthPanel(health, messages)} onOpenThread={props.onOpenThread} />
   ) : null;
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],

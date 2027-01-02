@@ -1,6 +1,6 @@
 # Composer model shortcuts
 
-With the main composer focused in a saved local thread, hold **Ctrl + Alt + Shift**
+With the main composer focused in a new or saved local thread, hold **Ctrl + Alt + Shift**
 (**Control + Option + Shift** on Mac) and press a physical letter key.
 
 | Key | Model | Provider instance   |
@@ -9,6 +9,9 @@ With the main composer focused in a saved local thread, hold **Ctrl + Alt + Shif
 | S   | Sol   | `codex`             |
 | O   | Opus  | `claudeAgent`       |
 | N   | Neon  | `antigravity-proxy` |
+
+Before the first send, the shortcut changes the draft’s model and keeps
+your text and attachments. Use the picker for multi-model drafts.
 
 The composer handles the choice like a single click in its model picker.
 It remembers each model’s options. Switching providers may leave the choice

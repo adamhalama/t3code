@@ -99,7 +99,13 @@ export const linkCreatedPullRequest: <E>(input: {
         ...key,
         source: "created",
       })
-      .pipe(Effect.asVoid);
+      .pipe(
+        Effect.provideService(
+          Orchestrator.CreatedPullRequest,
+          input.result.pr.status === "created",
+        ),
+        Effect.asVoid,
+      );
   },
   (effect, input) =>
     effect.pipe(

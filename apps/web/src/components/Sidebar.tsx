@@ -168,6 +168,7 @@ import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
+  useHiddenThreadKeys,
   useProjects,
   useServerConfigEnvironmentIds,
   useQuietThreadShells,
@@ -282,6 +283,11 @@ import {
   SidebarThreadGroup,
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
+import {
+  CaptainHealthFooter,
+  placementReport,
+  submitPlacementReport,
+} from "./sidebar/CaptainHealthFooter";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -318,13 +324,14 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
-import { captainPlacement } from "@t3tools/client-runtime/state/captainPlacement";
+import { captainPlacement, plannerWarnings } from "@t3tools/client-runtime/state/captainPlacement";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
   SidebarSubSectionHeader,
 } from "./sidebar/SidebarListMarkers";
+import { isLiveAgent } from "@t3tools/client-runtime/state/thread-status";
 import { partitionActiveThreadsByCaptain } from "./sidebar/captainSidebar";
 
 declare module "@tanstack/react-router" {
@@ -435,6 +442,7 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const UNASSIGNED_SHELF_EXPANDED_KEY = "t3code:sidebar:unassigned-expanded";
 const MANAGED_SHELF_EXPANDED_KEY = "t3code:sidebar:managed-expanded";
 
 const inboxReturns = createInboxReturnTracker();
@@ -603,6 +611,11 @@ function useSidebarThreads(input: {
   );
   const [moveRunningPersonalToWorking] = useMoveRunningPersonalToWorking();
   const [moveRunningPlannersToWorking] = useMoveRunningPlannersToWorking();
+  const [unassignedShelfExpanded, setUnassignedShelfExpanded] = useLocalStorage(
+    UNASSIGNED_SHELF_EXPANDED_KEY,
+    false,
+    Schema.Boolean,
+  );
   const [managedShelfExpanded, setManagedShelfExpanded] = useLocalStorage(
     MANAGED_SHELF_EXPANDED_KEY,
     false,
@@ -658,17 +671,22 @@ function useSidebarThreads(input: {
           getId: threadShellKey,
         });
   const { personalThreads, plannerThreads } = captainPartition;
+  const unassignedThreads = captainPartition.unassignedThreads;
+  const baseVisibleUnassignedThreads = unassignedShelfExpanded
+    ? unassignedThreads
+    : routeThreadOnly(unassignedThreads, routeRowThreadKey);
   const managedThreads = captainPartition.managedThreads;
   const baseVisibleManagedThreads = managedShelfExpanded
     ? managedThreads
     : routeThreadOnly(managedThreads, routeRowThreadKey);
   const captainReasonByThreadKey = captainPartition.reasonByThreadKey;
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
+  const olderSettledScopes = resolveOlderSettledScopes({
+    environmentIds: [...serverConfigs.keys()],
+    scopedProjectKeys,
+  });
   const olderSettledShelf = useOlderSettledShelf({
-    scopes: resolveOlderSettledScopes({
-      environmentIds: [...serverConfigs.keys()],
-      scopedProjectKeys,
-    }),
+    scopes: olderSettledScopes,
     expanded: settledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
@@ -725,6 +743,7 @@ function useSidebarThreads(input: {
     { threads: settledThreads, shown: shelves.renderedSettledThreads },
     { threads: snoozedThreads, shown: shelves.visibleSnoozedThreads },
     { threads: workingThreads, shown: shelves.visibleWorkingThreads },
+    { threads: unassignedThreads, shown: baseVisibleUnassignedThreads },
     { threads: managedThreads, shown: baseVisibleManagedThreads },
     ...(baseProjectFolders ?? []).map((folder) => ({
       threads: folder.allThreads,
@@ -744,6 +763,11 @@ function useSidebarThreads(input: {
   const visibleWorkingThreads = withRecentSwitcherReveal(
     shelves.visibleWorkingThreads,
     workingThreads,
+    switcherRevealKey,
+  );
+  const visibleUnassignedThreads = withRecentSwitcherReveal(
+    baseVisibleUnassignedThreads,
+    unassignedThreads,
     switcherRevealKey,
   );
   const visibleManagedThreads = withRecentSwitcherReveal(
@@ -772,6 +796,7 @@ function useSidebarThreads(input: {
     ...personalThreads,
     ...plannerThreads,
     ...visibleWorkingThreads,
+    ...visibleUnassignedThreads,
     ...visibleManagedThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -784,6 +809,7 @@ function useSidebarThreads(input: {
     [personalThreads, "personal"],
     [plannerThreads, "planners"],
     [workingThreads, "working"],
+    [unassignedThreads, "unassigned"],
     [managedThreads, "managed"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
@@ -797,6 +823,8 @@ function useSidebarThreads(input: {
     inspectThreads,
     personalThreads,
     plannerThreads,
+    unassignedThreads,
+    visibleUnassignedThreads,
     managedThreads,
     visibleManagedThreads,
     captainReasonByThreadKey,
@@ -813,6 +841,7 @@ function useSidebarThreads(input: {
           ],
     settledVisibleCount,
     settledCount,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -827,6 +856,8 @@ function useSidebarThreads(input: {
     toggleSnoozedShelf: () => setSnoozedShelfExpanded((value) => !value),
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
+    unassignedShelfExpanded,
+    toggleUnassignedShelf: () => setUnassignedShelfExpanded((value) => !value),
     managedShelfExpanded,
     toggleManagedShelf: () => setManagedShelfExpanded((value) => !value),
     projectFolders,
@@ -980,7 +1011,7 @@ function isOptimisticDropReleased(input: {
         : (() => {
             if (!thread.captainView) return "active";
             const placement = captainPlacement(thread).section;
-            if (placement === "personal") return "personal";
+            if (placement === "personal" || placement === "unassigned") return placement;
             return placement === "inspect"
               ? "inspect"
               : placement === "managed"
@@ -1129,6 +1160,30 @@ function readRouteThreadKey(router: AnyRouter): string | null {
       : null;
   const ref = resolveActiveThreadRouteRef(target, draft);
   return ref === null ? null : scopedThreadKey(ref);
+}
+
+// fork: open the original thread without changing its settlement or ownership.
+function PlannerWarnings({
+  scopes,
+  open,
+}: {
+  scopes: ReturnType<typeof resolveOlderSettledScopes>;
+  open: (ref: ScopedThreadRef) => void;
+}) {
+  const m = useMessages();
+  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const hidden = useHiddenThreadKeys();
+  return plannerWarnings(configs, m, scopes, hidden).map((row) => (
+    <button
+      type="button"
+      className="flex w-full flex-col rounded-md px-2 py-1.5 text-start text-xs text-warning-foreground hover:bg-sidebar-row-hover"
+      key={row.key}
+      onClick={() => open(scopeThreadRef(row.environmentId, row.threadId))}
+    >
+      <span className="w-full truncate font-medium">{row.title}</span>
+      <span>{row.detail}</span>
+    </button>
+  ));
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
@@ -1603,6 +1658,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     inspectThreads,
     personalThreads,
     plannerThreads,
+    unassignedThreads,
+    visibleUnassignedThreads,
     managedThreads,
     visibleManagedThreads,
     captainReasonByThreadKey,
@@ -1616,6 +1673,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     searchableThreads,
     settledVisibleCount,
     settledCount,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
     hiddenSettledCount,
@@ -1626,6 +1684,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     toggleSnoozedShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
+    unassignedShelfExpanded,
+    toggleUnassignedShelf,
     managedShelfExpanded,
     toggleManagedShelf,
     projectFolders,
@@ -1672,6 +1732,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ["personal", personalThreads],
         ["planners", plannerThreads],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
+        ["unassigned", unassignedShelfExpanded ? visibleUnassignedThreads : []],
         ["managed", managedShelfExpanded ? visibleManagedThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -1688,6 +1749,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         section:
           outline.section === "personal" ||
           outline.section === "planners" ||
+          outline.section === "unassigned" ||
           outline.section === "managed" ||
           outline.section === "inspect"
             ? "active"
@@ -2243,6 +2305,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState?.activeSection === "working" ||
     dragState?.activeSection === "personal" ||
     dragState?.activeSection === "planners" ||
+    dragState?.activeSection === "unassigned" ||
     dragState?.activeSection === "managed";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
   const finishThreadDrag = (started: boolean) => {
@@ -2557,6 +2620,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeSection !== "working" &&
       activeSection !== "personal" &&
       activeSection !== "planners" &&
+      activeSection !== "unassigned" &&
       activeSection !== "managed" &&
       !draggedGroup
         ? {
@@ -2745,6 +2809,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
     }
+    if (unassignedThreads.length > 0) {
+      items.push({ kind: "marker", marker: "unassigned-header" });
+      items.push(...rowsOf(visibleUnassignedThreads, "unassigned"));
+    }
     if (managedThreads.length > 0) {
       items.push({ kind: "marker", marker: "managed-header" });
       items.push(...rowsOf(visibleManagedThreads, "managed"));
@@ -2808,6 +2876,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
     workingShelfExpanded,
+    unassignedShelfExpanded,
     managedShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -3599,6 +3668,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           thread.worktreePath ??
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
           null;
+        // fork: capture the shelf the user saw, even when the thread moves while the menu is open.
+        const feedback = placementReport(thread, sectionByThreadKey.get(threadKey));
         const configLoaded = serverConfigs.has(thread.environmentId);
         const isRegeneratingTitle = thread.titleRegeneration != null;
         const isSettled = settledThreadKeysRef.current.has(threadKey);
@@ -3641,6 +3712,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   readCanMoveThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
                 canRename: !fromSearch,
+                canReportPlacement: feedback !== null,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
@@ -3684,6 +3756,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
+          case "captain-feedback":
+            if (feedback) await submitPlacementReport(threadRef.environmentId, feedback, messages);
+            return;
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
@@ -4072,6 +4147,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {showThreadList && (
+            <PlannerWarnings scopes={olderSettledScopes} open={navigateToThread} />
+          )}
           {showRecentSearches ? (
             <>
               <SidebarRecentSearches
@@ -4310,6 +4388,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             outline?.id ??
                             folderRow ??
                             (section === "working" ||
+                            section === "unassigned" ||
                             section === "managed" ||
                             section === "snoozed" ||
                             section === "settled"
@@ -4658,6 +4737,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               className="mt-auto"
                               label={gt({ context: "sidebar section" })`Working`}
                               count={workingThreads.length}
+                              // fork: running agents leave the quiet shelf for this one.
+                              live={workingThreads.some(isLiveAgent)}
                               toggle={{
                                 expanded: workingShelfExpanded,
                                 onToggle: toggleWorkingShelf,
@@ -4698,32 +4779,48 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           break;
-                        case "managed-header":
+                        case "unassigned-header":
+                        case "managed-header": {
+                          const unassigned = item.marker === "unassigned-header";
+                          const workers = unassigned ? unassignedThreads : managedThreads;
                           items.push(
                             <SidebarSectionHeader
-                              key="managed-shelf-header"
-                              marker="managed-header"
-                              className={cn(workingThreads.length === 0 && "mt-auto")}
+                              key={item.marker}
+                              marker={item.marker}
+                              className={cn(
+                                workingThreads.length === 0 &&
+                                  (unassigned || unassignedThreads.length === 0) &&
+                                  "mt-auto",
+                              )}
                               label={
-                                managedThreads.some((t) => t.captainView === "Unassigned")
-                                  ? gt({ context: "sidebar section" })`Quiet and agent-managed`
+                                unassigned
+                                  ? gt({ context: "sidebar section" })`Unassigned`
                                   : gt({ context: "sidebar section" })`Agent-managed`
                               }
-                              count={managedThreads.length}
-                              toggle={{
-                                expanded: managedShelfExpanded,
-                                onToggle: toggleManagedShelf,
-                              }}
+                              count={workers.length}
+                              live={workers.some(isLiveAgent)}
+                              toggle={
+                                unassigned
+                                  ? {
+                                      expanded: unassignedShelfExpanded,
+                                      onToggle: toggleUnassignedShelf,
+                                    }
+                                  : { expanded: managedShelfExpanded, onToggle: toggleManagedShelf }
+                              }
                             />,
                           );
                           break;
+                        }
                         case "snoozed-header":
                           items.push(
                             <SidebarSectionHeader
                               key="snoozed-shelf-header"
                               marker="snoozed-header"
                               className={cn(
-                                workingThreads.length + managedThreads.length === 0 && "mt-auto",
+                                workingThreads.length +
+                                  unassignedThreads.length +
+                                  managedThreads.length ===
+                                  0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Snoozed`}
                               count={snoozedThreads.length}
@@ -4741,6 +4838,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="settled-header"
                               className={cn(
                                 workingThreads.length +
+                                  unassignedThreads.length +
                                   managedThreads.length +
                                   snoozedThreads.length ===
                                   0 && "mt-auto",
@@ -4820,6 +4918,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
         </SidebarGroup>
       </SidebarContent>
+      <CaptainHealthFooter
+        scopes={olderSettledScopes}
+        connected={connectedEnvironmentIds}
+        threads={visibleThreads}
+        managed={[...unassignedThreads, ...managedThreads]}
+        open={navigateToThread}
+      />
       <SidebarChromeFooter isElectron={isElectron} />
     </SidebarFolderDrop>
   );

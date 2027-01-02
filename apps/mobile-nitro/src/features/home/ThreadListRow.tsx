@@ -1,3 +1,10 @@
+import {
+  captainFeedback,
+  isNewCaptainAudit,
+  captainFeedbackEnabled,
+} from "@t3tools/client-runtime/state/captainPlacement";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { isAtomCommandOutcomeUnknown, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -35,7 +42,6 @@ import {
   type ThreadListMenuGroup,
   type ThreadListStatus,
   type ThreadListThreadRow,
-  type ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   threadGroupRowLayout,
@@ -77,7 +83,7 @@ import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, readEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
 import { environmentThreadShells, warmThread } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
@@ -1292,7 +1298,8 @@ function ThreadListRowView(props: ThreadRowData) {
   const snoozeGateNowMs = useNowAfter(snoozeGateExpiryMs === null ? null : snoozeGateExpiryMs + 1);
   const resolveSwipeActions = () =>
     resolveThreadListSwipeActions({
-      variant,
+      displaySection: item.item.displaySection,
+      settledOverride: thread.settledOverride,
       settlementSupported: context.settlementSupported,
       snoozeSupported: context.snoozeSupported,
       snoozable: canSnooze(thread, { now: new Date(snoozeGateNowMs).toISOString() }),
@@ -1338,6 +1345,24 @@ function ThreadListRowView(props: ThreadRowData) {
           baseBranch: thread.branch,
         });
         selectSplitDetail<DetailRoutes, "NewChat">(navigation, splitRole, "NewChat", undefined);
+        return;
+      case "captain-feedback":
+        if (item.item.displaySection) {
+          void runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.updateSettings,
+            {
+              environmentId: thread.environmentId,
+              input: { patch: captainFeedback(thread, item.item.displaySection) },
+            },
+            { reportFailure: false },
+          ).then((result) => {
+            if (result._tag === "Success") alert(m(msg("Placement reported")), "");
+            else if (isAtomCommandOutcomeUnknown(result))
+              alert(m(msg("Could not confirm the placement report")), "");
+            else alert(m(msg("Could not report placement")), m(msg("Try again when connected.")));
+          });
+        }
         return;
       case "copy-thread":
         copyText(
@@ -1496,7 +1521,7 @@ function ThreadListRowView(props: ThreadRowData) {
     const snoozeEntries = showSnoozeMenu("menu", resolveSnoozeMenu(swipeActions));
     const menu = threadRowMenu({
       thread,
-      variant,
+      canUnsettle: swipeActions.primary === "unsettle",
       snoozed: snoozedRow,
       context,
       regenerating,
@@ -1505,6 +1530,11 @@ function ThreadListRowView(props: ThreadRowData) {
       canMoveUp: item.canMoveUp,
       canMoveDown: item.canMoveDown,
       canShareWithGuest: canShareWithGuest(sharePermitted, config),
+      canReportPlacement:
+        !!item.item.displaySection &&
+        captainFeedbackEnabled(config?.settings) &&
+        readEnvironmentScope(thread.environmentId, AuthAccessWriteScope) &&
+        appAtomRegistry.get(serverEnvironment.updateSettings.permissionAtom(thread.environmentId)),
       canMoveWorkspace,
       canContinueElsewhere,
       canTurnIntoProject:
@@ -1887,6 +1917,16 @@ function ThreadListRowView(props: ThreadRowData) {
           theme={theme}
         />
       ) : null}
+      {isNewCaptainAudit(thread) ? (
+        <Text
+          fontSize={13}
+          fontWeight="medium"
+          color={theme.warningForeground}
+          layout={{ paddingTop: 8, paddingHorizontal: 20 }}
+        >
+          {m(msg("New audit"))}
+        </Text>
+      ) : null}
       {bodyWithSelection}
       {((variant === "card" && !grouped) || item.item.groupEnd === true) &&
       item.showTrailingDivider &&
@@ -1989,7 +2029,7 @@ function prColor(theme: Theme, pr: NonNullable<ReturnType<typeof threadPrBadge>>
 /** apps/mobile's row menu, nested the way it nests it on iOS. */
 function threadRowMenu(input: {
   readonly thread: EnvironmentThreadShell;
-  readonly variant: ThreadListVariant;
+  readonly canUnsettle: boolean;
   readonly snoozed: boolean;
   readonly context: ThreadRowContext;
   readonly regenerating: boolean;
@@ -1997,6 +2037,7 @@ function threadRowMenu(input: {
   readonly snoozeEntries: ReadonlyArray<MenuEntry>;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly canReportPlacement: boolean;
   readonly canShareWithGuest: boolean;
   readonly canMoveWorkspace: boolean;
   readonly canContinueElsewhere: boolean;
@@ -2081,6 +2122,15 @@ function threadRowMenu(input: {
       ]
     : [];
   const secondaryMeta: RowMenuAction[] = [
+    ...(input.canReportPlacement
+      ? [
+          {
+            id: "captain-feedback",
+            title: m(msg("This thread is in the wrong place")),
+            image: "flag",
+          },
+        ]
+      : []),
     ...(canMarkThreadUnread(thread)
       ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
       : []),
@@ -2209,7 +2259,7 @@ function threadRowMenu(input: {
       trailing: copy,
     });
   }
-  if (input.variant === "slim") {
+  if (input.canUnsettle) {
     return layout({
       ...shared,
       direct: [

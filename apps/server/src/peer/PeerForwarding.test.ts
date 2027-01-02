@@ -2,6 +2,8 @@ import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import { PILOT_OFF } from "@t3tools/contracts/threadTags";
+import { summarizeCaptainWork } from "../orchestration-v2/CaptainWork.ts";
+import { vi } from "vite-plus/test";
 import * as Captain from "../orchestration-v2/CaptainPolicy.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -593,11 +595,13 @@ const makeLaptop = Effect.gen(function* () {
     args: Record<string, unknown>,
     capabilities?: ReadonlySet<McpInvocationContext.McpCapability>,
     captainDatabase?: string,
+    captainConfig?: McpInvocationContext.McpInvocationScope["captainConfig"],
   ) =>
     server.callTool({ name, arguments: args }).pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         ...scopeOf(caller, capabilities),
         captainDatabase,
+        captainConfig,
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
@@ -612,6 +616,7 @@ const makeLaptop = Effect.gen(function* () {
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
   return {
+    settings: Context.get(linking, ServerSettings.ServerSettingsService),
     links: Context.get(linking, PeerLinks.PeerLinks),
     peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
     call,
@@ -860,6 +865,111 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("counts only possible linked workers across refused launches and lost replies", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b, seen } = yield* setupLinked("full-access");
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.writeFileString(dir + "/environment-id", laptop.environmentId);
+      const database = dir + "/mail.sqlite";
+      const captain = ThreadId.make("thread:laptop-full");
+      const owner = { name: "planner", project: liveThreadShell(captain).projectId, captain };
+      const pilot = {
+        ...PILOT_OFF,
+        mode: "active" as const,
+        automatic: true,
+        mailbox: true,
+        roster: [owner],
+      };
+      yield* a.settings.updateSettings({ captainPilot: pilot });
+      yield* b.settings.updateSettings({ captainPilot: pilot });
+      const policy = Captain.live(pilot, database)!;
+      const organized: unknown[] = [];
+      const tickets = new Set<string>();
+      const call = a.peers.call;
+      using _peer = vi.spyOn(a.peers, "call").mockImplementation((input) => {
+        if (input.tool === "t3_environment_read") return Effect.succeed({ linkedCaptains: true });
+        if (input.tool === "t3_thread_organize") {
+          organized.push(input);
+          return Effect.succeed({ sequence: 2 });
+        }
+        tickets.add(String(input.arguments.clientRequestId));
+        if (input.arguments.title === "offline")
+          return Effect.fail(PeerMcpClient.transportFailure.unreachable("Offline."));
+        if (input.arguments.title === "handshake")
+          return Effect.fail(PeerMcpClient.transportFailure.gateway(502, false));
+        if (input.arguments.title === "lost")
+          return Effect.fail(PeerMcpClient.transportFailure.replyLost);
+        return call(input);
+      });
+      const review = {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        action: "review_finish",
+        expectedRunId: boxRun,
+        expectedUpdatedAt: "2026-12-01T00:00:00.000Z",
+        reason: "Checked all results.",
+      };
+      const current = (yield* a.settings.getSettings).captainPilot;
+      const finish = () =>
+        a.call(captain, "t3_thread_organize", review, undefined, database, current);
+      expect((yield* finish()).isError).not.toBe(true);
+      expect(organized).toMatchObject([
+        {
+          expectedLinkedAt: expect.any(String),
+          sender: { threadId: captain, environmentId: laptop.environmentId },
+          arguments: { expectedRunId: boxRun, reason: review.reason },
+        },
+      ]);
+      yield* a.settings.updateSettings({ captainPilot: { ...pilot, mailbox: false } });
+      expect(failureOf(yield* finish())).toMatchObject({ code: "capability_denied" });
+      expect(organized).toHaveLength(1);
+      yield* a.settings.updateSettings({ captainPilot: pilot });
+      const launch = (title: string) =>
+        a.call(
+          captain,
+          "t3_thread_launch",
+          {
+            title,
+            environmentId: box.environmentId,
+            projectId: title === "worktree" ? boxProject : "missing",
+            clientRequestId: "same",
+            message: "Check the worktree.",
+          },
+          undefined,
+          database,
+          pilot,
+        );
+      const linked = () =>
+        summarizeCaptainWork(policy, [{ captain, title: "Caller" }], [], 1)[0]!.linked;
+      expect(failureOf(yield* launch("missing"))).toMatchObject({
+        code: "invalid_request",
+        message: "The project was not found.",
+      });
+      expect(linked()).toBe(0);
+      for (const title of ["offline", "handshake"]) {
+        expect(failureOf(yield* launch(title))).toMatchObject({ code: "orchestration_error" });
+        expect(linked()).toBe(0);
+      }
+      yield* b.settings.updateSettings({ defaultThreadEnvMode: "worktree" });
+      expect(failureOf(yield* launch("worktree"))).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("No thread was created."),
+      });
+      expect(linked()).toBe(0);
+      yield* Effect.all([launch("missing"), launch("lost")], { concurrency: "unbounded" });
+      yield* launch("missing");
+      expect(linked()).toBe(1);
+      expect(tickets.size).toBe(1);
+      expect(Captain.hasLinkedLaunch(database, box.environmentId, [...tickets][0]!)).toBe(true);
+      expect((yield* Ref.get(seen)).launches).toHaveLength(0);
+    }),
+  ).pipe(
+    Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer, NodeCrypto.layer)),
+  ),
+);
+
 it.effect("refuses an enrolled retry through a new pairing with automatic captains disabled", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1024,6 +1134,18 @@ it.effect("runs any tool that takes a linked environment there", () =>
         threadId: boxThread,
       });
       expect(there.structuredContent).toMatchObject({ threadId: boxThread, runtimeMode: "auto" });
+      const review = {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        action: "review_finish",
+        expectedRunId: boxRun,
+        expectedUpdatedAt: "2026-12-01T00:00:00.000Z",
+        reason: "Checked all results.",
+      };
+      expect(
+        failureOf(yield* a.call("thread:laptop-full", "t3_thread_organize", review)),
+      ).toMatchObject({ code: "capability_denied" });
+      expect((yield* Ref.get(seen)).stops).toEqual([]);
       const archived = yield* a.call("thread:laptop-full", "t3_thread_organize", {
         environmentId: box.environmentId,
         threadId: boxThread,

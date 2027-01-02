@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as Equal from "effect/Equal";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -198,9 +199,11 @@ const make = Effect.gen(function* () {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
     }
     let expectedLinkedAt: string | undefined;
+    let refused: (() => void) | undefined;
     // Only the authenticated top-level thread can enroll. A forwarded tool argument
     // never chooses a different captain. Save intent before sending, even if the reply is lost.
-    if (toolName === "t3_thread_launch" || toolName === "t3_thread_tag") {
+    const reviewing = toolName === "t3_thread_organize" && args.action === "review_finish";
+    if (toolName === "t3_thread_launch" || toolName === "t3_thread_tag" || reviewing) {
       const explicit = args.captain !== undefined;
       const deny = new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -218,7 +221,7 @@ const make = Effect.gen(function* () {
         !caller.lineage.workflowStep &&
         !caller.delegatedFrom &&
         !caller.settledAt;
-      if (toolName === "t3_thread_tag") {
+      if (toolName === "t3_thread_tag" || reviewing) {
         if (
           !eligible ||
           !caller ||
@@ -227,10 +230,37 @@ const make = Effect.gen(function* () {
           !scope.captainConfig.roster.some(
             (c) => c.captain === caller.id && c.project === caller.projectId,
           ) ||
-          typeof args.tag !== "string" ||
-          !args.tag.startsWith("action:")
+          (!reviewing && (typeof args.tag !== "string" || !args.tag.startsWith("action:")))
         )
           return yield* deny;
+        if (reviewing) {
+          const link = yield* links.get(environmentId).pipe(Effect.mapError(linkStorageFailure));
+          if (Option.isNone(link) || Option.isNone(settings)) return yield* deny;
+          expectedLinkedAt = DateTime.formatIso(link.value.linkedAt);
+          const { turnItems } = yield* threads
+            .getThreadRecords(caller.id, ["turnItems"], {
+              turnItemTypes: ["run_interrupt_request"],
+              turnItemRunIds: [caller.activeRunId],
+            })
+            .pipe(Effect.mapError(unavailable));
+          if (turnItems.some((item) => item.status !== "cancelled")) return yield* deny;
+          const live = yield* threads.getThreadShell(caller.id).pipe(Effect.mapError(unavailable));
+          const current = (yield* settings.value.getSettings.pipe(Effect.mapError(unavailable)))
+            .captainPilot;
+          if (
+            !live ||
+            live.activeRunId !== caller.activeRunId ||
+            live.settledAt ||
+            live.archivedAt ||
+            live.deletedAt ||
+            live.projectId !== caller.projectId ||
+            !Equal.equals(current, scope.captainConfig) ||
+            current.followUps?.some(
+              (item) => item.thread === args.threadId && item.run === args.expectedRunId,
+            )
+          )
+            return yield* deny;
+        }
       } else if (
         eligible &&
         caller &&
@@ -269,7 +299,7 @@ const make = Effect.gen(function* () {
               : yield* scopedRequestId(scope.requestNamespace, yield* random.uuidV4());
           const policy = Captain.live(enrolled.pilot, scope.captainDatabase);
           if (!policy || policy.env !== scope.environmentId) return yield* deny;
-          yield* Effect.try({
+          refused = yield* Effect.try({
             try: () =>
               Captain.reserveLinkedLaunch(policy, environmentId, ticket, caller.id, pairedAt),
             catch: () => deny,
@@ -307,16 +337,33 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
-    return yield* peers.call({
-      environmentId,
-      tool: toolName,
-      expectedLinkedAt,
-      questionCursor,
-      arguments: args,
-      limits,
-      ...(sender === undefined ? {} : { sender }),
-      success: success as Schema.Decoder<A>,
-    });
+    return yield* peers
+      .call({
+        environmentId,
+        tool: toolName,
+        expectedLinkedAt,
+        questionCursor,
+        arguments: args,
+        limits,
+        ...(sender === undefined ? {} : { sender }),
+        success: success as Schema.Decoder<A>,
+      })
+      .pipe(
+        // fork: an unknown outcome still owes a worker, even after a refused retry.
+        Effect.tapError((error) =>
+          refused &&
+          // oxlint-disable-next-line effecttsgo/instance-of-schema -- Schema.is also accepts lost replies with the same wire schema. Only the local subclass proves non-delivery.
+          (error instanceof PeerMcpClient.PeerCallNotSent ||
+            error.code === "invalid_request" ||
+            error.code === "capability_denied" ||
+            error.code === "model_unavailable" ||
+            error.code === "runtime_mode_escalation_denied" ||
+            error.code === "interaction_mode_escalation_denied" ||
+            error.code === "target_required")
+            ? Effect.try({ try: refused, catch: unavailable }).pipe(Effect.ignore({ log: true }))
+            : Effect.void,
+        ),
+      );
   });
 
   const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>

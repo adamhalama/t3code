@@ -1085,6 +1085,12 @@ describe("PullRequestSyncReactor", () => {
       linked: [42],
     },
     {
+      name: "short circuit may report an existing PR",
+      input: "gh pr view --json url --jq .url || gh pr create --fill",
+      output: "https://github.com/owner/repository/pull/125",
+      linked: [125],
+    },
+    {
       name: "a read with no create",
       input: "gh pr view 124 --json url --jq .url",
       output: "https://github.com/owner/repository/pull/124",
@@ -1105,10 +1111,62 @@ describe("PullRequestSyncReactor", () => {
         const reactor = yield* startAndSweep(fixture);
         const child = ThreadId.make("delegated-child");
         const links = yield* linksFrom(fixture, reactor, [commandRan(child, input, output)]);
+        if (input.includes("||")) {
+          const saved = (yield* (yield* Orchestrator.OrchestratorV2).getThreadShell(child))
+            ?.pullRequests;
+          assert.equal(saved?.find((link) => link.number === 125)?.createdInThreadId, undefined);
+        }
 
         assert.deepStrictEqual(
           links.map((command) => [command.threadId, command.number, command.source]),
           linked.map((number) => [child, number, "created"]),
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("credits only an unambiguous push followed by PR creation", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeHarness({ threads: mergingThreads() });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        const agent = ThreadId.make("agent");
+        const push = "git push -u origin HEAD:refs/heads/fork/feature";
+        const create = "gh pr create --repo owner/repository --base fork/main --head fork/feature";
+        const url = "https://github.com/owner/repository/pull/";
+        const command = (n: number, script: string, output = url + n) =>
+          commandRan(agent, script, output, String(n));
+        yield* linksFrom(fixture, reactor, [
+          command(
+            27,
+            `/bin/zsh -lc "set -eu
+${push}
+${create} --title 'fix: a; b' --body-file - <<'PRBODY'
+Do not run gh pr list || exit.
+PRBODY"`,
+            `remote: https://github.com/owner/repository/pull/new/fork/feature\n${url}27\n`,
+          ),
+          command(28, push + " || " + create),
+          command(29, push + " && " + create, url + "29\n" + url + "30"),
+          command(31, push + " && " + create + " || echo other"),
+          command(32, push + " && " + create.replace("owner/repository", "owner/other")),
+          command(33, push + " && " + create + " --dry-run"),
+          command(34, push + " && " + create, url + "34\n" + url + "34"),
+          command(35, push + " && " + create),
+          command(
+            36,
+            `/bin/zsh -lc "set -eu\n\ngit push\n${create} --body-file - <<'PRBODY'\nbody\nPRBODY"`,
+          ),
+          command(37, push + " &&\n" + create),
+        ]);
+        const saved = (yield* (yield* Orchestrator.OrchestratorV2).getThreadShell(agent))
+          ?.pullRequests;
+        assert.deepStrictEqual(
+          saved
+            ?.filter((l) => l.createdInThreadId === agent)
+            .map((l) => l.number)
+            .sort((a, b) => a - b),
+          [27, 35, 36, 37],
         );
       }).pipe(Effect.provide(fixture.layer));
     }),
@@ -1128,6 +1186,7 @@ describe("PullRequestSyncReactor", () => {
         assert.strictEqual(settled.type, "turn-item.updated");
         if (settled.type !== "turn-item.updated") return;
 
+        const agent = ThreadId.make("agent");
         const links = yield* linksFrom(fixture, reactor, [
           { ...settled, payload: { ...settled.payload, status: "running" } },
           settled,
@@ -1139,6 +1198,9 @@ describe("PullRequestSyncReactor", () => {
           [124, 124],
         );
         assert.strictEqual(links[0]!.commandId, links[1]!.commandId);
+        const saved = (yield* (yield* Orchestrator.OrchestratorV2).getThreadShell(agent))
+          ?.pullRequests;
+        assert.equal(saved?.find((link) => link.number === 124)?.createdInThreadId, agent);
       }).pipe(Effect.provide(fixture.layer));
     }),
   );

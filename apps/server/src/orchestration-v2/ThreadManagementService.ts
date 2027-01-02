@@ -569,7 +569,10 @@ export interface ThreadManagementServiceShape {
     Effect.Effect<OrchestrationV2ThreadShellSnapshot, Orchestrator.OrchestratorV2Error>,
     Orchestrator.OrchestratorV2Error
   >;
+  readonly getLinkedCaptainWorkers?: Orchestrator.OrchestratorV2["Service"]["getLinkedCaptainWorkers"];
   readonly getLinkedCaptainResults?: Orchestrator.OrchestratorV2["Service"]["getLinkedCaptainResults"];
+  // fork: fence mailbox writes against settlement and turn changes.
+  readonly withThreadLock: ThreadCommandExecutor.ThreadCommandExecutor["Service"]["withLock"];
   readonly getThreadShell: Orchestrator.OrchestratorV2["Service"]["getThreadShell"];
   readonly listAppOwnedChildThreadIds: Orchestrator.OrchestratorV2["Service"]["listAppOwnedChildThreadIds"];
   readonly findAppOwnedTaskThreadId: Orchestrator.OrchestratorV2["Service"]["findAppOwnedTaskThreadId"];
@@ -2719,7 +2722,9 @@ const make = Effect.gen(function* () {
     listActiveThreadPage: orchestrator.listActiveThreadPage,
     listOlderSettledThreads: orchestrator.listOlderSettledThreads,
     readShellSnapshot: orchestrator.readShellSnapshot,
+    getLinkedCaptainWorkers: orchestrator.getLinkedCaptainWorkers,
     getLinkedCaptainResults: orchestrator.getLinkedCaptainResults,
+    withThreadLock: threadDispatch.withLock,
     getThreadShell: orchestrator.getThreadShell,
     findAppOwnedTaskThreadId: orchestrator.findAppOwnedTaskThreadId,
     listAppOwnedChildThreadIds: Effect.fn("ThreadManagementService.listAppOwnedChildThreadIds")(

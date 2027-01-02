@@ -3,6 +3,7 @@ import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/ba
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 import { makeThreadFixture } from "../../test-fixtures";
+import { isAgentLive, resolveAgentActivity } from "@t3tools/client-runtime/state/thread-status";
 import { partitionActiveThreadsByCaptain, resolveCaptainRowReason } from "./captainSidebar";
 
 const localEnvironmentId = EnvironmentId.make("local");
@@ -71,7 +72,8 @@ describe("partitionActiveThreadsByCaptain", () => {
     ).toHaveLength(2);
     expect(result.personalThreads).toEqual([personal]);
     expect(result.plannerThreads).toEqual([planner]);
-    expect(result.managedThreads).toEqual([worker, quiet]);
+    expect(result.managedThreads).toEqual([worker]);
+    expect(result.unassignedThreads).toEqual([quiet]);
     expect(result.attentionThreads).toEqual([review, ask]);
     expect(result.inspectThreads).toEqual([orphan]);
   });
@@ -186,6 +188,40 @@ describe("partitionActiveThreadsByCaptain", () => {
       "ga-managed-2",
       "solo-managed",
     ]);
+  });
+});
+
+describe("resolveAgentActivity", () => {
+  const runtime = (status: NonNullable<ReturnType<typeof thread>["runtime"]>["status"]) => ({
+    status,
+    activeRunId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "Codex",
+    lastError: null,
+    updatedAt: "2026-03-09T10:00:00.000Z",
+  });
+  it.each([
+    ["a run in progress", { runtime: runtime("running") }, "running", true],
+    ["no run, however recent its activity", { runtime: null }, "idle", false],
+    ["background monitoring after a run", { runtime: runtime("idle") }, "waiting", false],
+    [
+      "a run blocked on another thread",
+      { runtime: runtime("running"), blockedOnThreadWait: true },
+      "waiting",
+      false,
+    ],
+    ["a turn that has not started", { runtime: runtime("queued") }, "queued", false],
+    ["work on another machine", { runtime: null, remoteWorking: true }, "waiting", false],
+    [
+      "a run last seen before the connection dropped",
+      { runtime: runtime("running"), connectionPhase: "offline" },
+      null,
+      false,
+    ],
+  ] as const)("reads %s", (_name, overrides, activity, live) => {
+    const resolved = resolveAgentActivity({ ...thread("agent"), ...overrides });
+    expect(resolved).toBe(activity);
+    expect(isAgentLive(resolved)).toBe(live);
   });
 });
 

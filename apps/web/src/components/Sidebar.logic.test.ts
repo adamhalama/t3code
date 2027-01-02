@@ -617,12 +617,17 @@ describe("Working shelf (beta)", () => {
         row("w1", "working"),
         marker("managed-header"),
         row("m1", "managed"),
+        marker("unassigned-header"),
+        row("u1", "unassigned"),
         marker("settled-header"),
         row("s1", "settled"),
       ];
 
       // Drops into Agent-managed are rejected, and dragging from Agent-managed cannot reorder.
       expect(resolveSidebarDropTarget(captainItems, "a1", "m1")).toBeNull();
+      expect(resolveSidebarDropTarget(captainItems, "i1", "u1")).toBeNull();
+      expect(resolveSidebarDropTarget(captainItems, "u1", "a1")).toBeNull();
+      expect(resolveSidebarDropVerb("unassigned", "pinned")).toBeNull();
       expect(resolveSidebarDropTarget(captainItems, "i1", "m1")).toBeNull();
       expect(resolveSidebarDropTarget(captainItems, "m1", "a1")).toBeNull();
       expect(resolveSidebarDropVerb("active", "managed")).toBeNull();

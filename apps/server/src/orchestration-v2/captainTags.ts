@@ -1,7 +1,11 @@
+import * as DateTime from "effect/DateTime";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import type { ProjectionSettlementCandidate } from "./ProjectionStore.ts";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import {
   type CaptainPilot,
   captainRoster,
+  representsCaptain,
   hasCaptainPrefix,
   isCaptainReceipt,
   isCaptainTag,
@@ -62,16 +66,16 @@ type Candidate = Pick<
   | "settledOverride"
 >;
 
-export function captainMaySettle(t: Candidate) {
-  // A branch or worktree needs independent Git and PR checks. Leave it for explicit review.
+export function captainMaySettle(t: Candidate, finishedImplementation = false) {
   return (
     t.tags?.some(hasCaptainPrefix) &&
     captainRoster(t.tags).finished &&
-    t.branch === null &&
-    t.worktreePath === null &&
-    t.linkedPullRequest == null &&
-    t.branchPullRequest == null &&
-    !t.pullRequests?.length &&
+    (finishedImplementation ||
+      (t.branch === null &&
+        t.worktreePath === null &&
+        t.linkedPullRequest == null &&
+        t.branchPullRequest == null &&
+        !t.pullRequests?.length)) &&
     t.status === "completed" &&
     t.latestRunId !== null &&
     t.latestRunCompletedAt !== null &&
@@ -86,17 +90,89 @@ export function captainMaySettle(t: Candidate) {
   );
 }
 
-// fork: A personal conversation stays open until the user settles it. Check again
-// at dispatch because the attention sidebar may have been enabled since the sweep.
-export function requiresManualSettlement(
-  pilot: CaptainPilot,
-  thread: Pick<OrchestrationV2ThreadShell, "createdBy" | "lineage">,
+// A PR reference, review assignment or shared checkout alone never makes a conversation its owner.
+export function settlementRule(
+  pilot: CaptainPilot | undefined,
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    | "id"
+    | "createdBy"
+    | "lineage"
+    | "captainId"
+    | "branch"
+    | "pullRequests"
+    | "branchPullRequest"
+    | "linkedPullRequest"
+  >,
 ) {
+  if (pilot?.mode !== "active") return "native";
+  if (pilot.roster.some((row) => representsCaptain(row, thread.id))) return "manual";
+  if (thread.lineage.sideChat || thread.lineage.relationshipToParent === "subagent")
+    return "native";
+  if (!pilot.sidebar) return "native";
+  if (
+    thread.pullRequests?.some(
+      (link) => link.source === "created" && link.createdInThreadId === thread.id,
+    )
+  )
+    return "implementation";
+  if (
+    thread.createdBy === "user" ||
+    thread.pullRequests?.length ||
+    thread.linkedPullRequest ||
+    thread.branchPullRequest
+  )
+    return "manual";
+  return thread.branch ? "inactivity" : "native";
+}
+
+// Re-read this evidence under the dispatch lock. Another PR can veto settlement,
+// but only the last PR opened here can supply its trigger.
+export function finishedImplementation(
+  t: ProjectionSettlementCandidate,
+  autoSettleOnMerge: boolean,
+) {
+  if (
+    (t.status !== "completed" && t.status !== "idle") ||
+    t.pendingGuestMessageCount ||
+    t.pendingBackgroundTasks?.length ||
+    t.tags?.some((tag) => tag.startsWith("action:"))
+  )
+    return false;
+  const links = visibleThreadPullRequests(t.pullRequests ?? []);
+  let last = -Infinity;
+  let merged = false;
+  for (const link of links) {
+    const pr = link.snapshot;
+    if (!pr || pr.state === "open" || link.watch) return false;
+    if (link.source !== "created" || link.createdInThreadId !== t.id) continue;
+    const time = Date.parse((pr.state === "merged" ? pr.mergedAt : pr.closedAt) ?? "");
+    if (!(time >= Date.parse(link.linkedAt))) return false;
+    if (time > last) {
+      last = time;
+      merged = pr.state === "merged";
+    }
+  }
+  // A personal thread can implement work in another checkout. Its starting
+  // branch does not describe that work. Keep branch protection for managed
+  // workers and dedicated worktrees, which may have their own unfinished work.
+  if (
+    t.branch &&
+    (t.createdBy !== "user" || t.worktreePath !== null || t.captainId || t.linkedCaptain) &&
+    !links.some(
+      (l) =>
+        l.source === "created" &&
+        l.createdInThreadId === t.id &&
+        l.snapshot?.headBranch === t.branch,
+    )
+  )
+    return false;
+  for (const ref of [t.branchPullRequest, t.linkedPullRequest]) {
+    if (ref && !links.some((l) => l.url === ref.url)) return false;
+  }
   return (
-    pilot.mode === "active" &&
-    pilot.sidebar &&
-    thread.createdBy === "user" &&
-    !thread.lineage.sideChat &&
-    thread.lineage.relationshipToParent !== "subagent"
+    (!merged || autoSettleOnMerge) &&
+    last >= DateTime.toEpochMillis(t.latestResumingMessageAt ?? t.createdAt) &&
+    (t.settledOverride !== "active" || !t.snoozedAt || last >= DateTime.toEpochMillis(t.snoozedAt))
   );
 }

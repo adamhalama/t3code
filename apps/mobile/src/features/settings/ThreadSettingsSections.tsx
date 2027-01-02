@@ -276,6 +276,28 @@ export function WorkingSectionSettings() {
             void savePreferences({ workingShelfEnabled: value });
           }}
         />
+        <SettingsSwitchRow
+          icon="person.crop.circle"
+          label={gt`Move my running threads to Working`}
+          value={
+            AsyncResult.isSuccess(preferences) &&
+            preferences.value.moveRunningPersonalToWorking === true
+          }
+          onValueChange={(value) => {
+            void savePreferences({ moveRunningPersonalToWorking: value });
+          }}
+        />
+        <SettingsSwitchRow
+          icon="person.2"
+          label={gt`Move running planners to Working`}
+          value={
+            AsyncResult.isSuccess(preferences) &&
+            preferences.value.moveRunningPlannersToWorking === true
+          }
+          onValueChange={(value) => {
+            void savePreferences({ moveRunningPlannersToWorking: value });
+          }}
+        />
       </SettingsSection>
       <Text className="px-2 text-sm text-foreground-muted">
         <T>

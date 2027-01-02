@@ -1,4 +1,13 @@
-import { activeBinding, hasCaptainPrefix } from "@t3tools/contracts/threadTags";
+import { auditWeek, reserveAudit, completeAudit, analyzeWeek, AuditText } from "./CaptainAudit.ts";
+import { monitorActive, unavailable, hour, pauseObservation } from "./CaptainMonitor.ts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { LinkedCaptainResult } from "@t3tools/contracts/orchestratorMcp";
+import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpThreadListResult } from "@t3tools/contracts/orchestratorMcp";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import { activeBinding, hasCaptainPrefix, type CaptainPilot } from "@t3tools/contracts/threadTags";
 import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
@@ -54,7 +63,8 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import { deliverWorkerResults } from "./CaptainMailbox.ts";
 import * as Captain from "./CaptainPolicy.ts";
-import { captainMaySettle } from "./captainTags.ts";
+import { representsCaptain } from "@t3tools/contracts/threadTags";
+import { captainMaySettle, settlementRule, finishedImplementation } from "./captainTags.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
@@ -249,8 +259,11 @@ export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
   captain = false,
+  implementation = false,
 ): boolean {
-  if (captain && (!captainMaySettle(thread) || isSnoozed(thread, nowMs))) return false;
+  if (thread.linkedCaptain) return false;
+  if (captain && (!captainMaySettle(thread, implementation) || isSnoozed(thread, nowMs)))
+    return false;
   if (thread.archivedAt !== null || thread.settledOverride === "settled") return false;
   if (
     thread.settledOverride === "active" &&
@@ -303,8 +316,17 @@ export function resolveAutoSettlementAt(input: {
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
   readonly captain?: boolean;
+  readonly pilot?: CaptainPilot;
 }): DateTime.Utc | null {
   const { thread } = input;
+  const rule = settlementRule(input.pilot, thread);
+  if (rule === "manual") return null;
+  if (rule === "implementation") {
+    return finishedImplementation(thread, input.autoSettleOnMerge) &&
+      isAutoSettlementCandidate(thread, input.nowMs, input.captain, true)
+      ? DateTime.makeUnsafe(threadActivityAtMs(thread))
+      : null;
+  }
   let pullRequest = input.pullRequest;
   let savedLinks = thread.pullRequests ?? [];
   let branchLink: SettlementPullRequestLink | undefined;
@@ -347,7 +369,11 @@ export function resolveAutoSettlementAt(input: {
   if (input.captain && thread.tags?.some(hasCaptainPrefix))
     return pullRequest === null ? thread.updatedAt : null;
   const activityAtMs = threadActivityAtMs(thread);
-  if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
+  if (
+    rule !== "inactivity" &&
+    pullRequest !== null &&
+    pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)
+  ) {
     return DateTime.makeUnsafe(activityAtMs);
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
@@ -417,7 +443,88 @@ function autoSettlementSettingsKey(
   ]);
 }
 
+// Pull metadata over the existing one-way link. No callbacks or second pairing.
+// Only poll destinations for which we recorded an outbound launch.
+const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(function* (
+  settings: ServerSettings.ServerSettingsService["Service"],
+  peer: PeerMcpClient.PeerMcpClient["Service"],
+) {
+  const config = yield* settings.getSettings;
+  const pilot = config.captainPilot;
+  if (!pilot.mailbox || pilot.mode !== "active" || !pilot.roster.length) return;
+  const policy = Captain.live(pilot, settings.captainDatabase);
+  if (!policy) return;
+  const targets = Captain.transaction(policy, (db) =>
+    db.prepare("SELECT DISTINCT environment,captain,paired_at FROM linked_launch").all(),
+  );
+  const destinations = new Map(
+    targets
+      .filter((row) => pilot.roster.some((c) => representsCaptain(c, String(row.captain))))
+      .map(
+        (row) =>
+          [
+            JSON.stringify([row.environment, row.paired_at]),
+            { environment: String(row.environment), expectedLinkedAt: String(row.paired_at) },
+          ] as const,
+      ),
+  );
+  const tracking = monitorActive(config) ? settings.healthMonitor?.links : undefined;
+  if (tracking)
+    for (const key of tracking.peers.keys()) {
+      if (!destinations.has(key)) {
+        tracking.peers.delete(key);
+        tracking.results.delete(key);
+      }
+    }
+  yield* Effect.forEach(
+    destinations.entries(),
+    ([key, { environment, expectedLinkedAt }]) =>
+      Effect.gen(function* () {
+        let cursor = 0;
+        const observed: LinkedCaptainResult[] = [];
+        if (tracking && !tracking.peers.has(key))
+          tracking.peers.set(key, DateTime.toEpochMillis(yield* DateTime.now));
+        while (true) {
+          const reply = yield* peer
+            .call({
+              environmentId: EnvironmentId.make(environment),
+              expectedLinkedAt,
+              tool: "t3_thread_list",
+              arguments: { allProjects: true, captainResultsFor: policy.env, cursor },
+              limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+              success: OrchestratorMcpThreadListResult,
+            })
+            .pipe(Effect.timeout("30 seconds"));
+          if (tracking) {
+            observed.push(...(reply.captainResults ?? []));
+            if (reply.nextCursor === null && reply.captainResults !== undefined)
+              tracking.observe(key, observed, DateTime.toEpochMillis(yield* DateTime.now));
+          }
+          if (!reply.captainResults?.length && !reply.captainWorkers?.length) return;
+          const current = (yield* settings.getSettings).captainPilot;
+          if (!current.mailbox || current.mode !== "active") return;
+          const live = Captain.live(current, settings.captainDatabase);
+          if (!live || live.env !== policy.env) return;
+          deliverWorkerResults(
+            live,
+            [...(reply.captainResults ?? []), ...(reply.captainWorkers ?? [])].map((r) => ({
+              ...r,
+              remote: { environment, ticket: r.ticket, pairedAt: expectedLinkedAt },
+            })),
+            DateTime.toEpochMillis(yield* DateTime.now) / 1000,
+          );
+          if (reply.nextCursor === null || reply.nextCursor !== cursor + 100) return;
+          cursor = reply.nextCursor;
+        }
+      }).pipe(
+        Effect.catch(() => Effect.logDebug("Linked captain receipts deferred", { environment })),
+      ),
+    { concurrency: 2, discard: true },
+  );
+});
 export const make = Effect.gen(function* () {
+  const peer = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
+  const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -479,13 +586,56 @@ export const make = Effect.gen(function* () {
       settings.captainPilot.mailbox &&
       projections.getCaptainResults
     ) {
+      const pilot = settings.captainPilot;
+      if (
+        threadId === undefined &&
+        pilot.automatic &&
+        pilot.roster.length &&
+        projections.getRecoverableWorkers
+      ) {
+        for (const recovery of yield* projections.getRecoverableWorkers()) {
+          if (
+            !pilot.roster.some(
+              (row) => row.captain === recovery.captain && row.project === recovery.project,
+            ) ||
+            pilot.roster.some((row) => representsCaptain(row, recovery.worker)) ||
+            pilot.followUps?.some(
+              (item) => item.thread === recovery.worker && item.run === recovery.run,
+            )
+          )
+            continue;
+          yield* orchestrator
+            .dispatch({
+              type: "thread.tag.set",
+              threadId: recovery.worker,
+              tag: "captain:return",
+              tagged: true,
+              commandId: CommandId.make("server:recover-worker:" + (yield* random.uuidV4())),
+            })
+            .pipe(
+              Effect.provideService(Captain.WriteSnapshot, { pilot, recovery }),
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  // A startup sample may already have counted this worker as unassigned.
+                  if (result.storedEvents.length && lastHour !== undefined) lastHour = -1;
+                }),
+              ),
+              Effect.catch(() => Effect.logDebug("Worker ownership recovery deferred.")),
+            );
+        }
+      }
       const results = yield* projections.getCaptainResults(threadId);
       if (results.length) {
-        const policy = Captain.live(settings.captainPilot, settingsService.captainDatabase);
+        const policy = Captain.live(
+          (yield* settingsService.getSettings).captainPilot,
+          settingsService.captainDatabase,
+        );
         if (policy)
           deliverWorkerResults(policy, results, DateTime.toEpochMillis(yield* DateTime.now) / 1000);
       }
     }
+    if (threadId === undefined && settingsService.refreshCaptainWork)
+      yield* settingsService.refreshCaptainWork;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
     if (threads.length === 0) return;
@@ -496,6 +646,8 @@ export const make = Effect.gen(function* () {
     }
     // Merge events resweep all candidates because unlinked threads settle through branch lookup.
     const candidates = threads.filter((thread) => {
+      const rule = settlementRule(settings.captainPilot, thread);
+      if (rule === "manual") return false;
       const binding = activeBinding(settings.captainPilot, thread);
       if (
         settings.captainPilot.mode === "active" &&
@@ -510,11 +662,11 @@ export const make = Effect.gen(function* () {
           !!thread.captainId &&
           settings.captainPilot.settlement &&
           settings.captainPilot.mailbox &&
-          isAutoSettlementCandidate(thread, nowMs, true)
+          isAutoSettlementCandidate(thread, nowMs, true, rule === "implementation")
         );
 
       return (
-        (automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
+        (rule === "implementation" || automaticSettlementEnabled || settlesWithoutTimer(thread)) &&
         isAutoSettlementCandidate(thread, nowMs)
       );
     });
@@ -548,6 +700,7 @@ export const make = Effect.gen(function* () {
           pullRequest,
           nowMs: DateTime.toEpochMillis(decisionNow),
           captain: registered,
+          pilot: current.captainPilot,
           autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
@@ -593,6 +746,7 @@ export const make = Effect.gen(function* () {
           pullRequest: null,
           nowMs,
           captain: !!activeBinding(settings.captainPilot, thread),
+          pilot: settings.captainPilot,
           autoSettleAfterDays: projectSettings.sidebarAutoSettleAfterDays,
           autoSettleOnMerge: projectSettings.sidebarAutoSettleOnMerge,
           autoSettleKeepPullRequests: projectSettings.sidebarAutoSettleKeepPullRequests,
@@ -703,6 +857,8 @@ export const make = Effect.gen(function* () {
           resolveAutoSettlementAt({
             thread,
             pullRequest,
+            pilot: currentSettings.captainPilot,
+            captain: !!activeBinding(currentSettings.captainPilot, thread),
             nowMs: DateTime.toEpochMillis(decisionNow),
             autoSettleAfterDays: settings.sidebarAutoSettleAfterDays,
             autoSettleOnMerge: settings.sidebarAutoSettleOnMerge,
@@ -1176,6 +1332,8 @@ export const make = Effect.gen(function* () {
   const processEvent = (event: OrchestrationV2DomainEvent) => {
     const foreground = isForegroundItem(event);
     switch (event.type) {
+      case "thread.unsettled":
+        return settingsService.refreshCaptainWork ?? Effect.void;
       case "thread.settled":
         return cleanUpSettledThread(event.threadId).pipe(
           Effect.andThen(retryHeldSettleScripts),
@@ -1185,11 +1343,18 @@ export const make = Effect.gen(function* () {
       case "thread.deleted":
         return retryHeldSettleScripts.pipe(Effect.andThen(enqueueFullSweep()));
       case "thread.metadata-updated":
-        return retryHeldSettleScripts;
-      case "thread.tags-updated":
-        return event.payload.tags?.some(hasCaptainPrefix)
-          ? enqueueThread(event.threadId)
-          : Effect.void;
+      case "thread.tags-updated": {
+        const update =
+          event.type === "thread.metadata-updated"
+            ? retryHeldSettleScripts
+            : event.payload.tags?.some(hasCaptainPrefix)
+              ? enqueueThread(event.threadId)
+              : Effect.void;
+        // fork: a tag or project change can hide an off-page planner warning.
+        return event.payload.settledAt || event.payload.settledOverride === "settled"
+          ? update.pipe(Effect.andThen(settingsService.refreshCaptainWork ?? Effect.void))
+          : update;
+      }
       case "thread.pull-request-link-updated":
       case "thread.pull-request-synced":
       case "thread.issue-synced":
@@ -1242,7 +1407,9 @@ export const make = Effect.gen(function* () {
   // run or loss of eligibility starts the full grace period over.
   const idleSince = new Map<string, { run: string; since: number }>();
   const checkMail = Effect.gen(function* () {
-    const config = (yield* settingsService.getSettings).captainPilot;
+    // fork: include changes outside the orchestration log (mail pickup, expiry and linked receipts).
+    if (settingsService.refreshCaptainWork) yield* settingsService.refreshCaptainWork;
+    const { captainPilot: config, settledCaptains } = yield* settingsService.getSettings;
     if (config.mode !== "active" || !config.mailbox || !config.reminders || !config.roster.length) {
       idleSince.clear();
       return;
@@ -1251,7 +1418,12 @@ export const make = Effect.gen(function* () {
     if (!p) return;
     for (const id of idleSince.keys())
       if (!config.roster.some((c) => c.captain === id)) idleSince.delete(id);
+    const settled = new Set(settledCaptains?.map((row) => row.captain));
     for (const row of config.roster) {
+      if (settled.has(row.captain)) {
+        idleSince.delete(row.captain);
+        continue;
+      }
       const threadId = ThreadId.make(row.captain);
       const shell = yield* projections.getThreadShell(threadId);
       const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -1316,9 +1488,141 @@ export const make = Effect.gen(function* () {
       );
     }
   });
+  const monitor = settingsService.healthMonitor;
+  let lastHour: number | undefined;
+  let lastProject: string | undefined;
+  let lastAutomatic: boolean | undefined;
+  const reviewWeek = Effect.fn("Captain.audit")(function* (
+    settings: Settings,
+    now: number,
+    health: NonNullable<Settings["captainHealth"]>,
+  ) {
+    const target = settings.captainMonitor?.auditProject;
+    if (!monitor || !target || auditWeek(now).start < health.since) return false;
+    const store = yield* monitor.location;
+    const reservation = reserveAudit(store, health, now);
+    if (reservation.state !== "run") return reservation.state === "failed";
+    const { key, evidence } = reservation;
+    const threadId = ThreadId.make("captain-audit:" + key);
+    const project = (yield* projectStore.listShells()).find(
+      (p) => p.id === target && !p.archivedAt,
+    );
+    if (!project) return true;
+    const generated = yield* analyzeWeek(evidence).pipe(Effect.option);
+    const fresh = yield* settingsService.getSettings;
+    if (!monitorActive(fresh) || fresh.captainMonitor?.auditProject !== target) return true;
+    const body = Option.getOrElse(
+      generated,
+      () =>
+        "The AI review was unavailable. Check Captain health in the sidebar for the latest findings.",
+    );
+    const summary = [
+      "## Captain health · " + key,
+      health.results
+        ? health.archived + " of " + health.results + " results acknowledged."
+        : "No results observed in this period.",
+      health.planners +
+        " planners · " +
+        health.workers +
+        " workers · " +
+        health.notices +
+        " reminder attempts · " +
+        health.feedback +
+        " placement reports",
+      body,
+      "Based on " + evidence.samples + " checks over up to seven days. No automatic changes.",
+    ].join("\n\n");
+    yield* orchestrator
+      .dispatch({
+        type: "thread.create",
+        createdBy: "system",
+        creationSource: "server",
+        threadId,
+        commandId: CommandId.make(threadId),
+        projectId: project.id,
+        title: "Captain health · " + key,
+        titleRenamed: true,
+        modelSelection: project.defaultModelSelection ??
+          fresh.defaultModelSelection ?? {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+          },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      })
+      .pipe(Effect.provideService(AuditText, summary));
+    completeAudit(store, key, Option.isSome(generated), now);
+    return Option.isNone(generated);
+  });
+  const checkHealth = Effect.gen(function* () {
+    if (!monitor) return;
+    const settings = yield* settingsService.getSettings;
+    if (!monitorActive(settings)) {
+      if (lastHour !== undefined) {
+        const store = yield* monitor.location;
+        pauseObservation(store.path, store.env);
+        monitor.links.clear();
+        lastHour = undefined;
+        yield* monitor.publish(settings, undefined);
+      }
+      return;
+    }
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const slot = Math.floor(now / hour);
+    const target = settings.captainMonitor?.auditProject;
+    if (
+      lastHour === slot &&
+      lastProject === target &&
+      lastAutomatic === settings.captainPilot.automatic
+    )
+      return;
+    lastAutomatic = settings.captainPilot.automatic;
+    lastHour = slot;
+    lastProject = target;
+    const sample = yield* monitor.collect(now, settings).pipe(
+      Effect.catchCauseIf(
+        (c) => !Cause.hasInterruptsOnly(c),
+        () => Effect.succeed(unavailable(now)),
+      ),
+    );
+    const auditFailed = sample.issues.some((i) => i.kind === "unavailable")
+      ? !!settings.captainHealth?.auditFailed ||
+        (!!target && auditWeek(now).start > (settings.captainHealth?.checkedAt ?? now))
+      : yield* reviewWeek(settings, now, sample).pipe(
+          Effect.catchCauseIf(
+            (c) => !Cause.hasInterruptsOnly(c),
+            () => Effect.succeed(true),
+          ),
+        );
+    yield* monitor.publish(settings, { ...sample, auditFailed });
+  });
   const start: ThreadSettlementServiceV2["Service"]["start"] = Effect.fn(
     "ThreadSettlementServiceV2.start",
   )(function* () {
+    if (monitor)
+      yield* forkParked(
+        checkHealth.pipe(
+          Effect.catchCauseIf(
+            (c) => !Cause.hasInterruptsOnly(c),
+            () => Effect.logWarning("Captain health check unavailable."),
+          ),
+          Effect.repeat(Schedule.spaced("1 minute")),
+          Effect.asVoid,
+        ),
+      );
+    if (Option.isSome(peer) && Option.isSome(links) && links.value.disabled === undefined)
+      yield* forkParked(
+        reconcileLinked(settingsService, peer.value).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () => Effect.logWarning("Linked mailbox reconciliation deferred."),
+          ),
+          Effect.repeat(Schedule.spaced("30 seconds")),
+          Effect.asVoid,
+        ),
+      );
     yield* forkParked(
       checkMail.pipe(
         Effect.catchCauseIf(

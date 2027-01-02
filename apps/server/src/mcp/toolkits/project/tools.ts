@@ -243,7 +243,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
         description:
-          "With automatic captains, a local task reports by mailbox by default. Set false to launch independently without a captain unless captain is explicit. Otherwise true requests a best-effort wake.",
+          "Automatic captains get local and compatible linked results by mail. False opts out unless captain is explicit. Otherwise true requests a best-effort wake.",
       }),
     ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */

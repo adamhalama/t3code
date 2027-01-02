@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PILOT_OFF } from "@t3tools/contracts/threadTags";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,7 +17,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
-import { assertTargetWithinLimits, readThread } from "./threadAccess.ts";
+import { assertSendableThread, assertTargetWithinLimits, readThread } from "./threadAccess.ts";
 
 const bareId = ThreadId.make("5d0b4a3e-8c1f-4a52-9d37-2f6c7e1b9a04");
 const claudeCode: McpInvocationContext.McpClientCaller = {
@@ -32,6 +33,57 @@ const client: McpInvocationContext.McpInvocationScope = {
   capabilities: new Set(["orchestration"]),
   issuedAt: 1,
 };
+
+it.effect("allows only the linked owner to send messages, attachments or queue changes", () =>
+  Effect.gen(function* () {
+    const senderThread = {
+      environmentId: client.environmentId,
+      threadId: ThreadId.make("captain"),
+      title: "Owner",
+    };
+    const owner = { ...claudeCode, linked: true, senderThread };
+    const target = {
+      ...liveThreadShell(bareId, { runtimeMode: "full-access" }),
+      linkOrigin: claudeCode,
+      linkedCaptain: { ...senderThread, name: "owner", ticket: "launch" },
+    };
+    yield* assertSendableThread(target, undefined, owner, undefined);
+    for (const other of [
+      undefined,
+      { ...owner, sessionId: "new" },
+      { ...owner, senderThread: { ...senderThread, threadId: ThreadId.make("other") } },
+    ]) {
+      const error = yield* assertSendableThread(target, undefined, other, undefined).pipe(
+        Effect.flip,
+      );
+      expect(error.code).toBe("capability_denied");
+    }
+  }),
+);
+
+it.effect("only the successor can direct an inherited worker", () =>
+  Effect.gen(function* () {
+    const old = ThreadId.make("former");
+    const captain = ThreadId.make("replacement");
+    const worker = { ...liveThreadShell(bareId, { runtimeMode: "full-access" }), captainId: old };
+    const pilot = {
+      ...PILOT_OFF,
+      mode: "active" as const,
+      mailbox: true,
+      roster: [
+        {
+          name: "new",
+          project: worker.projectId,
+          captain,
+          predecessors: [{ captain: old, name: "old" }],
+        },
+      ],
+    };
+    yield* assertSendableThread(worker, captain, undefined, pilot);
+    const error = yield* assertSendableThread(worker, old, undefined, pilot).pipe(Effect.flip);
+    expect(error.code).toBe("capability_denied");
+  }),
+);
 
 const linksHint =
   "Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";

@@ -42,6 +42,8 @@ import {
 import { chooseCustomSnooze } from "./threadListActions.ts";
 
 const SHELF_LABELS = {
+  unassigned: msg({ context: "thread list section" })`Unassigned`,
+  managed: msg({ context: "thread list section" })`Agent-managed`,
   working: msg({ context: "thread list section" })`Working`,
   snoozed: msg({ context: "thread list section" })`Snoozed`,
   settled: msg({ context: "thread list section" })`Settled`,
@@ -54,6 +56,7 @@ export const SHELF_MIN_HEIGHT = 32;
 /** apps/mobile's ThreadListShelfHeader: a label, the shelf's count, and a disclosure chevron. */
 export function ShelfHeader(props: {
   readonly kind: keyof typeof SHELF_LABELS;
+  readonly activity: string | null;
   readonly count: number;
   readonly expanded: boolean;
   readonly onToggle: () => void;
@@ -85,6 +88,11 @@ export function ShelfHeader(props: {
       >
         {m(SHELF_LABELS[props.kind])}
       </Text>
+      {!props.expanded && props.activity ? (
+        <Text fontSize={13} color={color}>
+          {props.activity}
+        </Text>
+      ) : null}
       <Text fontSize={13} color={color}>
         {String(props.count)}
       </Text>

@@ -1,6 +1,6 @@
 import { QUIET_VIEW, MISSING_VIEW } from "./captainPlacement.ts";
 import { mSource, msg, select, part } from "gt-i18n";
-import { activeBinding } from "@t3tools/contracts/threadTags";
+import { isCaptainAudit, activeBinding } from "@t3tools/contracts/threadTags";
 import type { M } from "gt-i18n";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -376,6 +376,7 @@ function sameQuietThreadShell(
     previous.environmentId === next.environmentId &&
     previous.captainView === next.captainView &&
     previous.isCaptain === next.isCaptain &&
+    (!isCaptainAudit(next.source) || !!previous.lastVisitedAt === !!next.lastVisitedAt) &&
     previous.followUp === next.followUp &&
     previous.explicitReview === next.explicitReview &&
     previous.connectionPhase === next.connectionPhase &&
@@ -574,7 +575,11 @@ export function createEnvironmentThreadShellAtoms(input: {
         ...shell,
         followUp: followUps.get(thread),
         explicitReview: explicit.has(thread),
-        isCaptain: names.has(thread) && names.get(thread) !== QUIET_VIEW && !thread.captainId,
+        isCaptain:
+          names.has(thread) &&
+          names.get(thread) !== QUIET_VIEW &&
+          !thread.captainId &&
+          !thread.linkedCaptain,
         captainView: names.get(thread),
         remoteWorking: remote && !ownState,
       };
@@ -621,7 +626,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         host?.mode === "active" && host.sidebar && host.focus && host.focusLinked
           ? { ...host, roster: [], followUps: [] }
           : own;
-      if (pilot?.mode === "active" && pilot.sidebar && (pilot.roster.length || pilot.focus)) {
+      if (pilot?.mode === "active" && pilot.sidebar) {
         const eligible = new Set(
           threads
             .filter(
@@ -638,7 +643,12 @@ export function createEnvironmentThreadShellAtoms(input: {
           threads
             .filter((t) => {
               const row = activeBinding(pilot, t);
-              return pilot.focus || (row && eligible.has(row.captain));
+              return (
+                t.createdBy === "user" ||
+                t.linkedCaptain ||
+                pilot.focus ||
+                (row && eligible.has(row.captain))
+              );
             })
             .map((t) => t.id),
         );
@@ -662,11 +672,19 @@ export function createEnvironmentThreadShellAtoms(input: {
           const name =
             row && eligible.has(row.captain)
               ? row.name
-              : !pilot.focus || thread.archivedAt || thread.deletedAt || thread.settledAt
+              : (thread.createdBy !== "user" &&
+                    !isCaptainAudit(thread) &&
+                    !thread.linkedCaptain &&
+                    !pilot.focus) ||
+                  thread.archivedAt ||
+                  thread.deletedAt ||
+                  thread.settledAt
                 ? undefined
-                : thread.captainId || row || thread.tags?.some((t) => t.startsWith("owner:"))
-                  ? MISSING_VIEW
-                  : QUIET_VIEW;
+                : thread.linkedCaptain
+                  ? thread.linkedCaptain.name
+                  : thread.captainId || row || thread.tags?.some((t) => t.startsWith("owner:"))
+                    ? MISSING_VIEW
+                    : QUIET_VIEW;
           if (!name) return thread;
           const action = pilot.followUps?.find(
             (item) => item.thread === thread.id && item.run === thread.latestRunId,

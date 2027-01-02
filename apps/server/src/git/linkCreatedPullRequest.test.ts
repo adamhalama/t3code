@@ -149,6 +149,7 @@ describe("linkCreatedPullRequest", () => {
         number: 42,
         url: "https://github.com/t3tools/t3code/pull/42",
         source: "created",
+        createdInThreadId: THREAD_ID,
       });
       expect(linked[1]).toMatchObject({
         host: "github.acme.test",
@@ -156,6 +157,7 @@ describe("linkCreatedPullRequest", () => {
         number: 7,
         url: "https://ghe.internal/x/7",
         source: "created",
+        createdInThreadId: THREAD_ID,
       });
     }).pipe(Effect.provide(makeTestLayer())),
   );

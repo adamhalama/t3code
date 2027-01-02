@@ -181,6 +181,9 @@ export function useThreadList(input: {
   readonly shelfPreferencesLoaded: boolean;
   readonly toggledGroupKeys?: ReadonlySet<string>;
   readonly workingShelfEnabled: boolean;
+  readonly moveRunningPersonalToWorking?: boolean;
+  readonly moveRunningPlannersToWorking?: boolean;
+  readonly unassignedExpanded?: boolean;
   readonly managedExpanded?: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
@@ -304,6 +307,9 @@ export function useThreadList(input: {
         settledLimit: input.settledLimit,
         now: layoutTime,
         workingShelfEnabled,
+        moveRunningPersonalToWorking: !!input.moveRunningPersonalToWorking,
+        moveRunningPlannersToWorking: !!input.moveRunningPlannersToWorking,
+        unassignedExpanded: !!input.unassignedExpanded,
         managedExpanded: !!input.managedExpanded,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
@@ -339,6 +345,9 @@ export function useThreadList(input: {
       input.settledLimit,
       layoutTime,
       workingShelfEnabled,
+      input.moveRunningPersonalToWorking,
+      input.moveRunningPlannersToWorking,
+      input.unassignedExpanded,
       input.managedExpanded,
       input.workingShelfExpanded,
       projectFolders,
@@ -391,9 +400,12 @@ export function useThreadList(input: {
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
-      managedCount: layout.managedCount ?? 0,
+      unassignedThreads: layout.unassignedThreads ?? [],
+      managedThreads: layout.managedThreads ?? [],
+      unassignedHeaderIndex: layout.unassignedHeaderIndex ?? null,
       managedHeaderIndex: layout.managedHeaderIndex ?? null,
       workingCount: layout.workingCount,
+      unassignedExpanded: !!input.unassignedExpanded,
       managedExpanded: !!input.managedExpanded,
       workingShelfExpanded: input.workingShelfExpanded,
       workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -416,6 +428,7 @@ export function useThreadList(input: {
   }, [
     layout,
     pendingTasks,
+    input.unassignedExpanded,
     input.managedExpanded,
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,
@@ -428,7 +441,14 @@ export function useThreadList(input: {
     input.shelfPreferencesLoaded,
     messages,
   ]);
-  return { layout, items, contentOnlyThreadKeys, olderSettledShelf, olderSettledFailed };
+  return {
+    layout,
+    items,
+    contentOnlyThreadKeys,
+    olderSettledScopes: scopes,
+    olderSettledShelf,
+    olderSettledFailed,
+  };
 }
 
 const EMPTY_PROJECT_SCOPES: ReadonlyMap<string, HomeProjectScope> = new Map();

@@ -1,4 +1,4 @@
-import { ReturnMail } from "./CaptainPolicy.ts";
+import { ReturnMail, LinkedOwner, sameLinkedOwner } from "./CaptainPolicy.ts";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -1796,6 +1796,8 @@ const make = Effect.gen(function* () {
         return yield* verificationError("Project identity changed.");
       }
       // fork: concurrent requests can both miss the early MCP replay check.
+      if (!sameLinkedOwner(committedThread.linkedCaptain, yield* LinkedOwner))
+        return yield* verificationError("Linked captain enrollment changed.");
       if (
         input.captain === undefined
           ? committedThread.captainId !== undefined

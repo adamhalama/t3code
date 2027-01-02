@@ -42,6 +42,7 @@ export class PeerMcpClient extends Context.Service<
     /** Calls `tool` on the peer and decodes its structured result with `success`. */
     readonly call: <S extends Schema.Decoder<unknown>>(input: {
       readonly environmentId: EnvironmentId;
+      readonly expectedLinkedAt?: string | undefined;
       readonly tool: string;
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
@@ -72,6 +73,9 @@ const decodeFailure = Schema.decodeUnknownOption(
   ),
 );
 
+// fork: keep the public error code and distinguish failures before tool execution locally.
+export class PeerCallNotSent extends OrchestratorMcpFailure {}
+
 const NOTHING_SENT =
   "The call did not run there. Retry once in a moment; if it fails again, tell the user instead of retrying.";
 const OUTCOME_UNKNOWN =
@@ -85,12 +89,12 @@ const OUTCOME_UNKNOWN =
 export const transportFailure = {
   /** No address answered as this peer, so the token never left. */
   unreachable: (didNotAnswer: string) =>
-    new OrchestratorMcpFailure({
+    new PeerCallNotSent({
       code: "orchestration_error",
       message: `${didNotAnswer} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
     }),
   /** The peer answered the reachability check, then no session started. */
-  sessionNotStarted: new OrchestratorMcpFailure({
+  sessionNotStarted: new PeerCallNotSent({
     code: "orchestration_error",
     message: `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOTHING_SENT}`,
   }),
@@ -101,7 +105,7 @@ export const transportFailure = {
   }),
   /** A 5xx is mostly a tunnel or proxy speaking for a peer behind it, such as Cloudflare's 524. */
   gateway: (status: number, toolRequestSent: boolean) =>
-    new OrchestratorMcpFailure({
+    new (toolRequestSent ? OrchestratorMcpFailure : PeerCallNotSent)({
       code: "orchestration_error",
       message: `The linked environment's address answered HTTP ${status} instead of T3 Code. That is usually a tunnel or proxy in front of it reporting that T3 Code there is down, restarting, or took too long. ${toolRequestSent ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
     }),
@@ -123,7 +127,7 @@ class PeerGatewayError extends Schema.TaggedError<PeerGatewayError>()("PeerGatew
 const fromLinkError = (error: PeerLinkError) =>
   error.reason === "unreachable"
     ? transportFailure.unreachable(error.message)
-    : new OrchestratorMcpFailure({
+    : new PeerCallNotSent({
         code:
           error.reason === "unknown_link"
             ? "invalid_request"
@@ -134,7 +138,7 @@ const fromLinkError = (error: PeerLinkError) =>
       });
 
 /** A peer whose links are off, by policy or an older one's Labs beta. Not final: a task there resumes once they are on. */
-const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
+const linkedEnvironmentsOffThere = new PeerCallNotSent({
   code: "orchestration_error",
   message:
     "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
@@ -215,7 +219,7 @@ const make = Effect.gen(function* () {
         return yield* new PeerGatewayError({ status: initialized.status, toolRequestSent: false });
       }
       if (initialized.status !== 200 || sessionId === undefined) {
-        return yield* new OrchestratorMcpFailure({
+        return yield* new PeerCallNotSent({
           code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
           message:
             initialized.status === 401
@@ -249,6 +253,14 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      if (
+        input.expectedLinkedAt !== undefined &&
+        DateTime.formatIso(resolved.link.linkedAt) !== input.expectedLinkedAt
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "The pairing changed. Check the original worker before launching again.",
+        });
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -272,7 +284,7 @@ const make = Effect.gen(function* () {
           `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
         ),
       };
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
+      const sessionKey = `${input.environmentId} ${DateTime.formatIso(resolved.link.linkedAt)} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,
@@ -338,7 +350,16 @@ const make = Effect.gen(function* () {
       );
       if (body.error !== undefined) {
         return Result.fail(
-          new OrchestratorMcpFailure({ code: "invalid_request", message: body.error.message }),
+          new OrchestratorMcpFailure({
+            // fork: an internal RPC error can arrive after a worker was created.
+            code:
+              input.tool === "t3_thread_launch" &&
+              input.arguments.captain !== undefined &&
+              ![-32600, -32601, -32602].includes(body.error.code)
+                ? "orchestration_error"
+                : "invalid_request",
+            message: body.error.message,
+          }),
         );
       }
       if (body.result === undefined) {

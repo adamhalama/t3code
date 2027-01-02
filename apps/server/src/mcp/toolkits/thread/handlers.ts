@@ -1,10 +1,18 @@
-import { activeBinding, isCaptainTag } from "@t3tools/contracts/threadTags";
+import { activeBinding, handOffCaptain, isCaptainTag } from "@t3tools/contracts/threadTags";
+import { TerminalManager } from "../../../terminal/Manager.ts";
+import * as Equal from "effect/Equal";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import * as Captain from "../../../orchestration-v2/CaptainPolicy.ts";
-import { mail } from "../../../orchestration-v2/CaptainMailbox.ts";
+import {
+  leaveNote,
+  localMailboxThread,
+  mail,
+  noteRecipient,
+} from "../../../orchestration-v2/CaptainMailbox.ts";
 import {
   type CommandId,
   type RuntimeRequestId,
@@ -30,6 +38,7 @@ import {
   dispatchFailure,
   newCommandId,
   readCaller,
+  assertSendableThread,
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
@@ -392,38 +401,175 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_captain_mail: McpToolAccess.actsAsCaller((input) =>
+  t3_captain_mail: McpToolAccess.actsAsCaller((input, activeRunId) =>
     Effect.gen(function* () {
-      const { scope, caller } = yield* readCaller();
+      const { scope, caller, threads } = yield* readCaller();
       const p = Captain.live(scope.captainConfig, scope.captainDatabase);
       if (
         !p?.pilot.mailbox ||
         !caller?.activeRunId ||
+        caller.activeRunId !== activeRunId ||
+        p.env !== scope.environmentId ||
+        scope.client ||
         scope.thread?.subagent ||
-        activeBinding(p.pilot, caller)?.captain !== caller.id
+        !localMailboxThread(caller)
       )
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "An active local top-level thread and enabled mailbox are required.",
+        });
+      const registered = activeBinding(p.pilot, caller)?.captain === caller.id;
+      if (!registered && input.action !== "directory" && input.action !== "note")
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Active captain required.",
         });
+      if (input.action === "handoff") {
+        const target = p.pilot.roster.find((r) => r.name === input.lead);
+        const successor = target && handOffCaptain(p.pilot, caller.id, target.captain);
+        const denied = new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Choose a different active captain in this project and refresh the directory before handing off.",
+        });
+        if (
+          !target ||
+          !successor ||
+          scope.client ||
+          caller.linkOrigin ||
+          caller.captainId ||
+          caller.linkedCaptain ||
+          caller.lineage.parentThreadId ||
+          caller.delegatedFrom ||
+          caller.lineage.workflowStep ||
+          caller.settledAt
+        )
+          return yield* denied;
+        const thread = yield* threads
+          .getThreadShell(ThreadId.make(target.captain))
+          .pipe(Effect.mapError(unavailable));
+        if (
+          !thread ||
+          thread.status === "failed" ||
+          thread.projectId !== caller.projectId ||
+          thread.archivedAt ||
+          thread.deletedAt ||
+          thread.settledAt ||
+          thread.linkOrigin ||
+          thread.captainId ||
+          thread.linkedCaptain ||
+          thread.lineage.parentThreadId ||
+          thread.delegatedFrom ||
+          thread.lineage.workflowStep
+        )
+          return yield* denied;
+        const service = yield* ServerSettings.ServerSettingsService;
+        const saved = yield* service
+          .updateSettings({ captainPilot: successor }, (current) =>
+            Equal.equals(current.captainPilot, p.pilot),
+          )
+          .pipe(Effect.mapError(unavailable));
+        if (!Equal.equals(saved.captainPilot, successor)) return yield* denied;
+        return {
+          result: yield* encodeMailbox({ handedOffTo: target.name }).pipe(
+            Effect.mapError(unavailable),
+          ),
+        };
+      }
+      // fork: resolve only the registered shells, in one snapshot even on large rosters.
+      const noteRecipients =
+        input.action === "directory"
+          ? (yield* threads
+              .getShellSnapshot({
+                location: "active",
+                threadIds: p.pilot.roster.map((row) => ThreadId.make(row.captain)),
+              })
+              .pipe(Effect.mapError(unavailable))).threads.flatMap(
+              (thread) => noteRecipient(p, caller.id, thread) ?? [],
+            )
+          : [];
       const worker =
         input.action === "publish" && input.worker
           ? (yield* readThread(ThreadId.make(input.worker), ["runs"])).projection
           : undefined;
       const clock = yield* Clock.Clock;
-      const value = yield* Effect.try({
-        try: () =>
-          mail(
-            p,
-            scope.environmentId,
-            caller,
-            input,
-            () => clock.currentTimeMillisUnsafe() / 1000,
-            worker,
+      const service = yield* ServerSettings.ServerSettingsService;
+      const write = (sender = caller, recipient: typeof caller | null = null) =>
+        service
+          .withSettingsSnapshot((current) =>
+            Effect.try({
+              try: () => {
+                Captain.requirePolicy(
+                  Equal.equals(current.captainPilot, p.pilot),
+                  "Captain roster changed. Refresh and retry.",
+                );
+                const now = () => clock.currentTimeMillisUnsafe() / 1000;
+                if (input.action === "note")
+                  return leaveNote(p, scope.environmentId, sender, recipient, input, now);
+                if (!registered) return { noteRecipients };
+                const result = mail(p, scope.environmentId, caller, input, now, worker);
+                if (
+                  input.action !== "directory" ||
+                  !("captains" in result) ||
+                  !Array.isArray(result.captains) ||
+                  !Array.isArray(result.topics)
+                )
+                  return result;
+                const visible = new Set([result.you, ...noteRecipients.map((r) => r.lead)]);
+                const settled = (current.settledCaptains ?? []).flatMap((row) => {
+                  if (!row.workers && !row.linked && !row.mail && !row.requests) return [];
+                  const owner = p.pilot.roster.find((r) => r.captain === row.captain);
+                  if (!owner || visible.has(owner.name)) return [];
+                  visible.add(owner.name);
+                  return [{ ...row, lead: owner.name }];
+                });
+                return {
+                  ...result,
+                  captains: result.captains.filter((name) => visible.has(name)),
+                  topics: result.topics.filter(
+                    (t) => t.name !== t.owner || visible.has(String(t.owner)),
+                  ),
+                  settled,
+                  noteRecipients,
+                };
+              },
+              catch: (error) =>
+                new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message: Captain.reason(error),
+                }),
+            }),
+          )
+          .pipe(Effect.catchTags({ ServerSettingsError: unavailable }));
+      if (input.action === "note") {
+        const target = p.pilot.roster.find((row) => row.name === input.lead);
+        const denied = new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Choose a current planner from directory.",
+        });
+        if (!target || target.captain === caller.id) return yield* denied;
+        const id = ThreadId.make(target.captain);
+        const shell = (key: ThreadId) =>
+          threads.getThreadShell(key).pipe(Effect.mapError(unavailable));
+        // fork: only lock two independent roots, always in the same order, before settings.
+        if (!noteRecipient(p, caller.id, yield* shell(id))) return yield* denied;
+        const [first, second] =
+          caller.id < id ? ([caller.id, id] as const) : ([id, caller.id] as const);
+        const value = yield* threads.withThreadLock(
+          first,
+          threads.withThreadLock(
+            second,
+            Effect.gen(function* () {
+              const recipient = yield* shell(id);
+              const sender = yield* shell(caller.id);
+              if (!sender || sender.activeRunId !== activeRunId) return yield* denied;
+              return yield* write(sender, recipient);
+            }),
           ),
-        catch: (error) =>
-          new OrchestratorMcpFailure({ code: "capability_denied", message: Captain.reason(error) }),
-      });
+        );
+        return { result: yield* encodeMailbox(value).pipe(Effect.mapError(unavailable)) };
+      }
+      const value = yield* write();
       return { result: yield* encodeMailbox(value).pipe(Effect.mapError(unavailable)) };
     }),
   ),
@@ -489,10 +635,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const runId = yield* required(input.queuedRunId, "queuedRunId");
+        const { threads, projection, caller, scope } = yield* readThread(input.threadId);
+        yield* assertSendableThread(
+          projection.thread,
+          caller?.id,
+          scope.client,
+          scope.captainConfig,
+        );
         switch (input.action) {
           case "edit": {
             const text = yield* required(input.text, "text");
-            const { threads, projection } = yield* readThread(input.threadId);
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
@@ -545,7 +697,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       if (
-        activeBinding(scope.captainConfig, projection.thread) &&
+        (projection.thread.linkedCaptain ||
+          activeBinding(scope.captainConfig, projection.thread)) &&
         (input.action === "settle" || input.action === "snooze" || input.action === "archive")
       )
         return yield* new OrchestratorMcpFailure({
@@ -553,6 +706,57 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: "Managed work needs operator review or verified release.",
         });
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      if (input.action === "review_finish") {
+        const { thread } = projection;
+        const pilot = scope.captainConfig;
+        const at = input.expectedUpdatedAt && DateTime.make(input.expectedUpdatedAt);
+        if (!input.threadId || !input.expectedRunId || !at || Option.isNone(at) || !input.reason)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Read the worker first. Supply threadId, expectedRunId, expectedUpdatedAt and a short review reason.",
+          });
+        const deny = new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a current owning planner can finish this reviewed worker.",
+        });
+        if (
+          pilot?.mode !== "active" ||
+          !pilot.mailbox ||
+          scope.thread?.subagent ||
+          thread.createdBy !== "agent" ||
+          thread.archivedAt ||
+          thread.settledAt ||
+          !Equal.equals(thread.updatedAt, at.value)
+        )
+          return yield* deny;
+        const actor = thread.linkedCaptain
+          ? scope.client && !scope.thread && Captain.ownsLinked(thread, scope.client)
+            ? { linked: scope.client }
+            : undefined
+          : caller?.activeRunId &&
+              !scope.client &&
+              thread.captainId &&
+              caller.id !== thread.id &&
+              activeBinding(pilot, thread)?.captain === caller.id
+            ? { local: { threadId: caller.id, runId: caller.activeRunId } }
+            : undefined;
+        if (!actor) return yield* deny;
+        const terminals = yield* TerminalManager;
+        const result = yield* threads
+          .dispatch({ ...common, type: "thread.settle", expectedLatestRunId: input.expectedRunId })
+          .pipe(
+            Effect.provideService(Captain.ReviewFinish, {
+              ...actor,
+              worker: thread.id,
+              terminalBusy: terminals.hasActiveSubprocess({ threadId: thread.id }),
+              updatedAt: at.value,
+              reason: input.reason,
+            }),
+            Effect.mapError(dispatchFailure),
+          );
+        return { sequence: result.sequence };
+      }
       const byOwnAgent = caller?.id === projection.thread.id;
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads
@@ -644,11 +848,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }
       const { threads, projection, caller, scope } = yield* readThread(input.threadId);
       if (
-        !activeBinding(scope.captainConfig, projection.thread) ||
-        (projection.thread.captainId !== caller?.id &&
-          !(projection.thread.id === caller?.id && input.tag.startsWith("action:"))) ||
-        !caller?.activeRunId ||
-        scope.thread?.subagent
+        projection.thread.linkedCaptain
+          ? !scope.captainConfig?.mailbox ||
+            scope.captainConfig.mode !== "active" ||
+            !Captain.ownsLinked(projection.thread, scope.client) ||
+            !input.tag.startsWith("action:")
+          : !activeBinding(scope.captainConfig, projection.thread) ||
+            (activeBinding(scope.captainConfig, projection.thread)?.captain !== caller?.id &&
+              !(projection.thread.id === caller?.id && input.tag.startsWith("action:"))) ||
+            !caller?.activeRunId ||
+            scope.thread?.subagent
       )
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -664,7 +873,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           tagged: input.action === "add",
           expectedUpdatedAt: DateTime.toUtc(expectedUpdatedAt.value),
         })
-        .pipe(Effect.provideService(Captain.TagActor, caller), Effect.mapError(dispatchFailure));
+        .pipe(
+          Effect.provideService(Captain.LinkedActor, scope.client),
+          Effect.provideService(Captain.TagActor, caller),
+          Effect.mapError(dispatchFailure),
+        );
       // The result carries the new updatedAt, so a second tag needs no fresh list.
       const shell = yield* threads
         .getThreadShell(projection.thread.id)

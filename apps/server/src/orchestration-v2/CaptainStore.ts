@@ -26,6 +26,12 @@ export function bootstrap(db: NodeSqlite.DatabaseSync, config: CaptainPilot, env
           (m.id='reply/'||r.id and m.recipient=r.sender and r.state='answered')
           left join objective o on o.id=r.objective and o.lead=r.sender and o.topic=r.topic
           where r.objective is null or o.state='active';
+      create table if not exists linked_launch(environment text, ticket text, captain text not null,
+        paired_at text not null, worker text, primary key(environment,ticket), unique(environment,worker));
+      create table if not exists linked_attempts(environment text, ticket text, possible integer not null,
+        primary key(environment,ticket));
+      create table if not exists linked_closed(environment text, ticket text, primary key(environment,ticket));
+      create table if not exists linked_result(id text primary key, environment text not null, worker text not null);
       create table if not exists worker_result(id text primary key, recipient text not null,
         worker text not null, run text not null, status text not null, unique(worker,run));
       create view if not exists captain_inbox as
@@ -33,6 +39,15 @@ export function bootstrap(db: NodeSqlite.DatabaseSync, config: CaptainPilot, env
         union all
         select m.*, null as until_at from mail m join worker_result r
           on m.id='result/'||r.id and m.recipient=r.recipient and m.kind='result';
+      create table if not exists planner_note(id integer primary key, sender text not null,
+        project text not null, run text not null, request text not null, recipient text not null,
+        body text not null, unique(sender,request));
+      -- Keep the old view usable by a downgraded server, which cannot decode notes.
+      create view if not exists captain_inbox_v2 as
+        select * from captain_inbox
+        union all
+        select m.*, null as until_at from mail m join planner_note n
+          on m.id='note/'||n.id and m.recipient=n.recipient and m.kind='note';
       create trigger if not exists immutable_update before update on event begin select raise(abort,'immutable receipt'); end;
       create trigger if not exists immutable_delete before delete on event begin select raise(abort,'immutable receipt'); end;
       create trigger if not exists permanent before update of owner on topic begin select raise(abort,'owner is fixed'); end;

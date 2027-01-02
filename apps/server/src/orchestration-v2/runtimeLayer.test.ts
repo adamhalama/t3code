@@ -1,4 +1,12 @@
-import { LegacyTags, TagActor, ReturnMail } from "./CaptainPolicy.ts";
+import {
+  ReviewFinish,
+  WriteSnapshot,
+  LinkedOwner,
+  LinkedActor,
+  LegacyTags,
+  TagActor,
+  ReturnMail,
+} from "./CaptainPolicy.ts";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -75,7 +83,10 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { createAttachmentId } from "../attachmentStore.ts";
+import { createAttachmentId, createPendingAttachmentId } from "../attachmentStore.ts";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
@@ -402,7 +413,7 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
   ),
 );
 
-const layerTest = Layer.mergeAll(
+const layerRuntimeTest = Layer.mergeAll(
   RuntimeLayer.layer,
   layerProjectionReplayTest,
   RuntimeLayer.layerEventSink,
@@ -418,9 +429,29 @@ const layerTest = Layer.mergeAll(
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
+);
+
+const layerTest = layerRuntimeTest.pipe(
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
   Layer.provide(layerPlatformTest),
+);
+
+const layerPilotTest = Layer.mergeAll(
+  layerRuntimeTest.pipe(
+    Layer.provideMerge(
+      ServerSettings.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(ManagedPolicy.layerTest()),
+        Layer.provide(SqlitePersistence.layerMemory),
+        Layer.provide(layerServerConfig),
+      ),
+    ),
+    Layer.provide(layerTestProviderInstanceRegistry),
+    Layer.provide(layerPlatformTest),
+  ),
+  layerServerConfig,
+  DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer)),
 );
 
 const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
@@ -2365,6 +2396,387 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     return { requestId, nodeId, itemId };
   });
 
+  it.effect("registers only an explicit first planner command before provider execution", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ServerConfig.ServerConfig;
+      yield* fs.writeFileString(config.environmentIdPath, "local");
+      const projectId = ProjectId.make("inboxes");
+      yield* seedProject({
+        projectId,
+        title: "Work",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const pilot = {
+        ...(yield* settings.getSettings).captainPilot,
+        mode: "active" as const,
+        mailbox: true,
+        automatic: true,
+      };
+      yield* settings.updateSettings({ captainPilot: pilot });
+      const create = (id: string, text?: string) => ({
+        type: "thread.create" as const,
+        commandId: CommandId.make("create-" + id),
+        threadId: ThreadId.make(id),
+        projectId,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        title: "$planner",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        ...(text
+          ? { initialMessage: { messageId: MessageId.make("msg-" + id), text, attachments: [] } }
+          : {}),
+      });
+      const send = (id: string, text = "/planner\nstart") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send-" + id),
+          threadId: ThreadId.make(id),
+          createdBy: "user",
+          creationSource: "mobile",
+          messageId: MessageId.make("follow-" + id),
+          text,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+        });
+      for (const [i, text] of [
+        "$planners",
+        "/planner-more",
+        "Use $planner",
+        "‘/planner’",
+        "`$planner`",
+        "$planner.",
+        " /planner",
+      ].entries())
+        yield* orchestrator.dispatch(create("example-" + i, text));
+      yield* send("example-0");
+      yield* orchestrator.dispatch({
+        ...create("agent", "$planner"),
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      yield* orchestrator.dispatch(create("mobile"));
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("side-fork"),
+        sourceThreadId: ThreadId.make("mobile"),
+        targetThreadId: ThreadId.make("side"),
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* send("side");
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+      const sink = yield* EventSink.EventSinkV2;
+      yield* orchestrator.dispatch(create("empty"));
+      {
+        using _commit = vi
+          .spyOn(sink, "commitCommand")
+          .mockImplementation(({ commandId }) =>
+            Effect.fail(new EventSink.EventSinkWriteError({ commandId, eventCount: 0 })),
+          );
+        assert.equal((yield* Effect.flip(send("empty")))._tag, "OrchestratorDispatchError");
+        assert.equal(
+          (yield* Effect.flip(orchestrator.dispatch(create("missing", "$planner"))))._tag,
+          "OrchestratorDispatchError",
+        );
+      }
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+      assert.isNull(yield* orchestrator.getThreadShell(ThreadId.make("missing")));
+      yield* send("empty", "Ordinary message");
+      yield* orchestrator.dispatch(create("missing", "Ordinary message"));
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, []);
+
+      yield* orchestrator.dispatch(create("upload"));
+      const id = ChatAttachmentId.make(createPendingAttachmentId()!);
+      yield* fs.writeFile(config.attachmentsDir + "/" + id + ".png", new Uint8Array([1, 2, 3]));
+      const before = yield* fs.readDirectory(config.attachmentsDir);
+      const full = {
+        ...pilot,
+        roster: Array.from({ length: 100 }, (_, i) => ({
+          name: "lead-" + i,
+          captain: "thread-" + i,
+          project: projectId,
+        })),
+      };
+      yield* settings.updateSettings({ captainPilot: full });
+      const error = yield* ThreadMessageIntake.dispatchCommand(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("upload-first"),
+          threadId: ThreadId.make("upload"),
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("upload-msg"),
+          text: "$planner",
+          attachments: [
+            { type: "image", id, name: "test.png", mimeType: "image/png", sizeBytes: 3 },
+          ],
+          dispatchMode: { type: "queue_after_active" },
+        },
+        { managesProviders: true },
+      ).pipe(Effect.flip);
+      assert.equal(error._tag, "OrchestratorCommandRejectedError");
+      yield* settings.updateSettings({ captainPilot: { ...pilot, mode: "off" } });
+      yield* settings.updateSettings({ captainPilot: pilot });
+      assert.deepEqual(yield* fs.readDirectory(config.attachmentsDir), before);
+      assert.isNull((yield* orchestrator.getThreadShell(ThreadId.make("upload")))?.latestRunId);
+
+      const first = create("web", "$planner start");
+      yield* Effect.all([orchestrator.dispatch(first), send("mobile")], {
+        concurrency: "unbounded",
+      });
+      yield* orchestrator.dispatch(first);
+      const roster = (yield* settings.getSettings).captainPilot.roster;
+      assert.deepEqual(roster.map((row) => row.captain).sort(), ["mobile", "web"]);
+      assert.equal(new Set(roster.map((row) => row.name)).size, 2);
+      const threadId = first.threadId;
+      const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const end = DateTime.makeUnsafe(DateTime.toEpochMillis(run.requestedAt) + 100);
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make("planner-complete"),
+        events: [
+          {
+            id: EventId.make("planner-finished"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: end,
+            payload: { ...run, status: "completed", startedAt: run.requestedAt, completedAt: end },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("settle-first"),
+        threadId,
+      });
+      assert.isNotNull((yield* orchestrator.getThreadShell(threadId))?.settledAt);
+      yield* orchestrator.dispatch({
+        type: "thread.unsettle",
+        commandId: CommandId.make("reopen-first"),
+        threadId,
+        reason: "user",
+      });
+      assert.isNull((yield* orchestrator.getThreadShell(threadId))?.settledAt);
+      assert.deepEqual((yield* settings.getSettings).captainPilot.roster, roster);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((r) => r.id),
+        [run.id],
+      );
+      for (const [i, change] of [
+        { mode: "off" as const },
+        { mode: "observe" as const },
+        { automatic: false },
+        { mailbox: false },
+      ].entries()) {
+        yield* settings.updateSettings({ captainPilot: { ...pilot, roster, ...change } });
+        yield* orchestrator.dispatch(create("disabled-" + i, "/planner"));
+        assert.deepEqual((yield* settings.getSettings).captainPilot.roster, roster);
+      }
+    }).pipe(Effect.provide(Layer.fresh(layerPilotTest))),
+  );
+
+  it.effect("only the current successor can finish legacy work after the holds clear", () =>
+    Effect.gen(function* () {
+      const o = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      yield* (yield* FileSystem.FileSystem).writeFileString(config.environmentIdPath, "local");
+      const projectId = ProjectId.make("review-work");
+      yield* seedProject({
+        projectId,
+        title: "Jobs",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const captain = ThreadId.make("current");
+      const prior = ThreadId.make("original");
+      const threadId = ThreadId.make("completed-worker");
+      const pilot = {
+        ...(yield* settings.getSettings).captainPilot,
+        mode: "active" as const,
+        mailbox: true,
+        roster: [
+          { name: "current", captain, project: projectId },
+          { name: "original", captain: prior, project: projectId },
+        ],
+      };
+      yield* settings.updateSettings({ captainPilot: pilot });
+      const create = (id: ThreadId) => ({
+        type: "thread.create" as const,
+        threadId: id,
+        projectId,
+        commandId: CommandId.make("create-" + id),
+        title: "Test",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        initialMessage: { messageId: MessageId.make("msg-" + id), text: "Check", attachments: [] },
+      });
+      for (const id of [captain, prior])
+        yield* o.dispatch({ ...create(id), createdBy: "user", creationSource: "web" });
+      yield* o
+        .dispatch({
+          ...create(threadId),
+          createdBy: "agent",
+          creationSource: "mcp",
+          captain: "original",
+          launchedFrom: { threadId: prior },
+        })
+        .pipe(Effect.provideService(TagActor, { id: prior, projectId }));
+      const run = (yield* o.getThreadProjection(threadId)).runs[0]!;
+      const end = DateTime.add(run.requestedAt, { milliseconds: 10 });
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            type: "run.updated",
+            threadId,
+            id: EventId.make("done"),
+            runId: run.id,
+            occurredAt: end,
+            payload: { ...run, status: "completed", startedAt: run.requestedAt, completedAt: end },
+          },
+        ],
+      });
+      let sequence = 0;
+      const finish = (id: ThreadId, terminalBusy = Effect.succeed(false)) =>
+        Effect.gen(function* () {
+          const owner = (yield* o.getThreadProjection(id)).runs[0]!;
+          return yield* o
+            .dispatch({
+              type: "thread.settle",
+              threadId,
+              commandId: CommandId.make("try-" + ++sequence),
+              expectedLatestRunId: run.id,
+            })
+            .pipe(
+              Effect.provideService(ReviewFinish, {
+                worker: threadId,
+                terminalBusy,
+                reason: "Verified the evidence",
+                updatedAt: (yield* o.getThreadProjection(threadId)).thread.updatedAt,
+                local: { threadId: id, runId: owner.id },
+              }),
+              Effect.provideService(WriteSnapshot, {
+                pilot: (yield* settings.getSettings).captainPilot,
+              }),
+            );
+        });
+      yield* finish(captain).pipe(Effect.flip);
+      const next = {
+        ...pilot,
+        roster: [
+          {
+            name: "current",
+            captain,
+            project: projectId,
+            predecessors: [{ captain: prior, name: "original" }],
+          },
+        ],
+      };
+      yield* settings.updateSettings({
+        captainPilot: { ...next, followUps: [{ thread: threadId, run: run.id, action: "Test" }] },
+      });
+      yield* finish(captain).pipe(Effect.flip);
+      yield* settings.updateSettings({ captainPilot: { ...next, followUps: [] } });
+      yield* finish(prior).pipe(Effect.flip);
+      assert.equal((yield* o.getThreadProjection(threadId)).thread.settledAt, null);
+      const workerNow = (yield* o.getThreadProjection(threadId)).thread;
+      const link = {
+        projectId,
+        repository: "owner/repo",
+        number: 3,
+        url: "https://github.com/owner/repo/pull/3",
+      };
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const holds = [
+        { branch: "feature", worktreePath: cwd },
+        { worktreePath: cwd + "/missing" },
+        { linkedPullRequest: link },
+        { pinnedAt: end },
+        { tags: ["owner:original", "action:review"] },
+      ];
+      for (const [index, patch] of [...holds, { worktreePath: cwd }].entries()) {
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              type: "thread.metadata-updated",
+              id: EventId.make("protected-" + index),
+              threadId,
+              occurredAt: end,
+              payload: { ...workerNow, ...patch },
+            },
+          ],
+        });
+        if (index < holds.length) yield* finish(captain).pipe(Effect.flip);
+      }
+      yield* finish(captain, Effect.succeed(true)).pipe(Effect.flip);
+      const lateWrite = fs
+        .writeFileString(cwd + "/unsaved", "work")
+        .pipe(Effect.orDie, Effect.as(false));
+      yield* finish(captain, lateWrite).pipe(Effect.flip);
+      assert.equal((yield* o.getThreadProjection(threadId)).thread.settledAt, null);
+      yield* fs.remove(cwd + "/unsaved");
+      // Stop can precede the provider acknowledgement while the planner still looks active.
+      const ownerRun = (yield* o.getThreadProjection(captain)).runs[0]!;
+      const stop = (status: "completed" | "cancelled") =>
+        Effect.gen(function* () {
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                type: "turn-item.updated",
+                id: EventId.make("stop-" + status),
+                threadId: captain,
+                runId: ownerRun.id,
+                occurredAt: end,
+                payload: {
+                  id: TurnItemId.make("stop"),
+                  type: "run_interrupt_request",
+                  threadId: captain,
+                  runId: ownerRun.id,
+                  nodeId: ownerRun.rootNodeId,
+                  providerThreadId: ownerRun.providerThreadId,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 2,
+                  status,
+                  title: "Interrupt requested",
+                  message: "Stop",
+                  startedAt: end,
+                  completedAt: end,
+                  updatedAt: end,
+                },
+              },
+            ],
+          });
+        });
+      yield* stop("completed");
+      assert.equal((yield* o.getThreadShell(captain))?.activeRunId, ownerRun.id);
+      yield* finish(captain).pipe(Effect.flip);
+      yield* stop("cancelled");
+      yield* finish(captain);
+      const worker = (yield* o.getThreadProjection(threadId)).thread;
+      assert.equal(worker.captainReview?.threadId, captain);
+      assert.equal(worker.captainReview?.environmentId, "local");
+      assert.ok(worker.settledAt);
+    }).pipe(Effect.provide(Layer.fresh(layerPilotTest))),
+  );
+
   it.effect("guards captain self-registration, promised output and idle-only reminders", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2511,6 +2923,184 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provideService(LegacyTags, true)),
   );
 
+  it.effect("recovers only proven local returns and never replays earlier runs", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectId = ProjectId.make("legacy-project");
+      const captain = ThreadId.make("original-launcher");
+      const worker = ThreadId.make("mcp:legacy");
+      yield* seedProject({
+        projectId,
+        title: "Jobs",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const base = {
+        type: "thread.create" as const,
+        projectId,
+        title: "Jobs",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+      };
+      yield* orchestrator.dispatch({
+        ...base,
+        threadId: captain,
+        commandId: CommandId.make("planner"),
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* settings.updateSettings({
+        captainPilot: {
+          mode: "active",
+          automatic: true,
+          mailbox: true,
+          reminders: false,
+          sidebar: true,
+          settlement: false,
+          roster: [{ name: "auto", captain, project: projectId }],
+        },
+      });
+      const pilot = (yield* settings.getSettings).captainPilot;
+      yield* orchestrator.dispatch({
+        ...base,
+        threadId: worker,
+        commandId: CommandId.make("legacy"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        launchedFrom: { threadId: captain },
+        initialMessage: {
+          messageId: MessageId.make("legacy-msg"),
+          senderThreadId: captain,
+          text: "test",
+          attachments: [],
+        },
+      });
+      const finish = Effect.fnUntraced(function* () {
+        const run = (yield* orchestrator.getThreadProjection(worker)).runs.at(-1)!;
+        const end = DateTime.add(run.requestedAt, { milliseconds: 100 });
+        yield* sink.write({
+          events: [
+            {
+              type: "run.updated",
+              threadId: worker,
+              id: EventId.make("done-" + run.ordinal),
+              runId: run.id,
+              occurredAt: end,
+              payload: {
+                ...run,
+                status: "completed",
+                startedAt: run.requestedAt,
+                completedAt: end,
+              },
+            },
+          ],
+        });
+        return run.id;
+      });
+      const first = yield* finish();
+      const recover = {
+        type: "thread.tag.set" as const,
+        threadId: worker,
+        tag: "captain:return",
+        tagged: true,
+      };
+      yield* orchestrator
+        .dispatch({ ...recover, commandId: CommandId.make("forged") })
+        .pipe(Effect.flip);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("notice"),
+        threadId: captain,
+        messageId: MessageId.make("message:launch-notice:here:" + worker + ":" + first),
+        text: "Done",
+        notification: {
+          source: { kind: "system", launchedThreadId: worker },
+          threads: [{ threadId: worker }],
+          outcome: "completed",
+          summary: "Done",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const [old] = yield* store.getRecoverableWorkers!();
+      assert.equal(old?.captain, captain);
+      const loseWork = Effect.fnUntraced(function* (runId: RunId) {
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("lost-" + runId),
+              type: "run.background-work-cancelled",
+              threadId: worker,
+              runId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                runId,
+                restartCancelledBackgroundWork: [
+                  { kind: "monitor", label: "build", awaited: true },
+                ],
+              },
+            },
+          ],
+        });
+      });
+      yield* loseWork(first);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      const next = (id: string, compact = false) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId: worker,
+          messageId: MessageId.make("legacy-" + id),
+          text: compact ? "/compact" : "Again",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: compact ? "server" : "mcp",
+          ...(compact ? {} : { senderThreadId: captain }),
+        });
+      yield* next("next");
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      yield* finish();
+      yield* orchestrator
+        .dispatch({ ...recover, commandId: CommandId.make("stale") })
+        .pipe(Effect.provideService(WriteSnapshot, { pilot, recovery: old! }));
+      yield* next("compact", true);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      const compact = yield* finish();
+      assert.equal((yield* store.getRecoverableWorkers!())[0]?.ordinal, 2);
+      yield* loseWork(compact);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      yield* next("resume");
+      const latest = yield* finish();
+      const [fresh] = yield* store.getRecoverableWorkers!();
+      assert.equal(fresh?.ordinal, 4);
+      const previousHold = {
+        ...pilot,
+        followUps: [{ thread: worker, run: first, action: "Test" as const }],
+      };
+      yield* settings.updateSettings({ captainPilot: previousHold });
+      yield* orchestrator
+        .dispatch({ ...recover, commandId: CommandId.make("recover") })
+        .pipe(Effect.provideService(WriteSnapshot, { pilot: previousHold, recovery: fresh! }));
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      assert.deepEqual(
+        (yield* store.getCaptainResults!(worker)).map((r) => [r.captain, r.run]),
+        [[captain, latest]],
+      );
+      assert.equal((yield* orchestrator.getThreadShell(worker))?.captainId, captain);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect(
     "persists automatic captain return routing and finds results even on a pinned worker",
     () =>
@@ -2613,6 +3203,39 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             /follow-up or missing captain/,
           );
         }
+        yield* settings.updateSettings({
+          captainPilot: {
+            ...pilot,
+            roster: [
+              {
+                name: "successor",
+                captain: "replacement",
+                project: caller.projectId,
+                predecessors: [{ name: "auto", captain: caller.id }],
+              },
+            ],
+          },
+        });
+        const staleWrite = yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId: CommandId.make("stale-captain-write"),
+            threadId,
+            senderThreadId: caller.id,
+            messageId: MessageId.make("stale-message"),
+            text: "old owner",
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+          })
+          .pipe(Effect.provideService(WriteSnapshot, { pilot }), Effect.flip);
+        assert.equal(staleWrite._tag, "OrchestratorCommandRejectedError");
+        assert.match(
+          String("cause" in staleWrite ? staleWrite.cause : staleWrite),
+          /Captain roster changed/,
+        );
+        assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs.length, 1);
         yield* settings.updateSettings({ captainPilot: pilot });
         yield* orchestrator.dispatch({
           type: "thread.pin",
@@ -2624,7 +3247,304 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           results.map((r) => ({ ...r })),
           [{ worker: threadId, captain: caller.id, run: run.id, status: "completed" }],
         );
+
+        // A linked sender with the same thread id as the local captain must never
+        // deposit in the local mailbox or bypass the review guard on this server.
+        const owner = {
+          environmentId: EnvironmentId.make("other-machine"),
+          threadId: caller.id,
+          name: "auto",
+          ticket: "fwd:test",
+        };
+        const { captain: _captain, ...plain } = create;
+        const remoteId = ThreadId.make("linked-worker");
+        const origin = { sessionId: "paired", label: "Laptop", access: "full-access" as const };
+        yield* orchestrator
+          .dispatch({
+            ...plain,
+            commandId: CommandId.make("create-remote"),
+            threadId: remoteId,
+            launchedFrom: owner,
+            linkOrigin: origin,
+            initialMessage: {
+              messageId: MessageId.make("remote-message"),
+              text: "build",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.provideService(LinkedOwner, owner));
+        const remote = yield* orchestrator.getThreadProjection(remoteId);
+        assert.deepEqual(remote.thread.linkedCaptain, owner);
+        assert.deepEqual((yield* orchestrator.getThreadShell(remoteId))?.linkedCaptain, owner);
+        const remoteRun = remote.runs[0]!;
+        yield* sink.write({
+          commandId: CommandId.make("end-remote"),
+          events: [
+            {
+              type: "run.updated",
+              threadId: remoteId,
+              id: EventId.make("remote-done"),
+              runId: remoteRun.id,
+              occurredAt: end,
+              payload: {
+                ...remoteRun,
+                status: "completed",
+                startedAt: remoteRun.requestedAt,
+                completedAt: end,
+              },
+            },
+          ],
+        });
+        assert.deepEqual(yield* store.getCaptainResults!(remoteId), []);
+        assert.deepEqual(
+          yield* store.getLinkedCaptainResults!("different", "other-machine", 0),
+          [],
+        );
+        assert.deepEqual(yield* store.getLinkedCaptainResults!("paired", "wrong-machine", 0), []);
+        assert.deepEqual(
+          (yield* store.getLinkedCaptainResults!("paired", "other-machine", 0)).map((r) => ({
+            ...r,
+          })),
+          [
+            {
+              ticket: owner.ticket,
+              worker: remoteId,
+              captain: caller.id,
+              run: remoteRun.id,
+              status: "completed",
+            },
+          ],
+        );
+        const linked = store.getLinkedCaptainWorkers!("paired", "other-machine", 0);
+        assert.deepEqual(
+          (yield* linked).map((row) => ({ ...row })),
+          [
+            {
+              ticket: owner.ticket,
+              worker: remoteId,
+              captain: caller.id,
+              closed: 0,
+            },
+          ],
+        );
+        assert.deepEqual(yield* store.getLinkedCaptainWorkers!("wrong", "other-machine", 0), []);
+        const snapshotAt = (yield* orchestrator.getThreadProjection(remoteId)).thread.updatedAt;
+        yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            threadId: remoteId,
+            snapshotAt,
+            commandId: CommandId.make("settle-remote"),
+          })
+          .pipe(Effect.flip);
+        const currentPilot = (yield* settings.getSettings).captainPilot;
+        const finish = (
+          key: string,
+          sessionId: string,
+          at = snapshotAt,
+          expectedLatestRunId = remoteRun.id,
+        ) =>
+          orchestrator
+            .dispatch({
+              type: "thread.settle",
+              threadId: remoteId,
+              commandId: CommandId.make("review-" + key),
+              expectedLatestRunId,
+            })
+            .pipe(
+              Effect.provideService(ReviewFinish, {
+                worker: remoteId,
+                terminalBusy: Effect.succeed(false),
+                updatedAt: at,
+                reason: "Read the final report and checked the evidence.",
+                linked: { sessionId, linked: true, senderThread: owner },
+              }),
+              Effect.provideService(WriteSnapshot, { pilot: currentPilot }),
+            );
+        yield* finish("wrong", "wrong").pipe(Effect.flip);
+        yield* finish("old", "paired", DateTime.subtract(snapshotAt, { milliseconds: 1 })).pipe(
+          Effect.flip,
+        );
+        yield* finish("run", "paired", snapshotAt, run.id).pipe(Effect.flip);
+        yield* finish("ok", "paired");
+        const reviewed = (yield* orchestrator.getThreadProjection(remoteId)).thread;
+        assert.equal(reviewed.captainReview?.runId, remoteRun.id);
+        assert.equal(reviewed.captainReview?.threadId, caller.id);
+        assert.equal(reviewed.captainReview?.environmentId, owner.environmentId);
+        assert.equal(
+          reviewed.captainReview?.reason,
+          "Read the final report and checked the evidence.",
+        );
+        assert.equal((yield* linked)[0]?.closed, 1);
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          threadId: remoteId,
+          commandId: CommandId.make("reopen-review"),
+          reason: "user",
+        });
+        const reopened = (yield* orchestrator.getThreadProjection(remoteId)).thread;
+        assert.equal(reopened.captainReview, undefined);
+        yield* finish("reopened", "paired", reopened.updatedAt).pipe(Effect.flip);
+        const tag = (sessionId: string, tag: string) =>
+          orchestrator
+            .dispatch({
+              type: "thread.tag.set",
+              threadId: remoteId,
+              commandId: CommandId.make("tag-" + sessionId + tag),
+              tag,
+              tagged: true,
+              expectedUpdatedAt: reopened.updatedAt,
+            })
+            .pipe(
+              Effect.provideService(LinkedActor, { sessionId, linked: true, senderThread: owner }),
+            );
+        yield* tag("wrong", "action:test").pipe(Effect.flip);
+        yield* tag("paired", "release:auto").pipe(Effect.flip);
+        yield* tag("paired", "action:test");
+        assert.deepEqual((yield* orchestrator.getThreadProjection(remoteId)).thread.tags, [
+          "owner:auto",
+          "action:test",
+        ]);
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("close-linked"),
+          threadId: remoteId,
+        });
+        assert.equal((yield* linked)[0]?.closed, 1);
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make("open-linked"),
+          threadId: remoteId,
+          reason: "user",
+        });
+        assert.equal((yield* linked)[0]?.closed, 0);
+        for (const target of [threadId, remoteId]) {
+          const worker = (yield* orchestrator.getThreadProjection(target)).thread;
+          yield* sink.write({
+            events: [
+              {
+                type: "thread.metadata-updated",
+                id: EventId.make("import-" + target),
+                threadId: target,
+                occurredAt: end,
+                payload: {
+                  ...worker,
+                  captainFromOrdinal: 2,
+                },
+              },
+            ],
+          });
+        }
+        assert.deepEqual(yield* store.getLinkedCaptainWorkers!("wrong", "other-machine", 0), []);
+        assert.deepEqual(yield* store.getCaptainResults!(threadId), []);
+        assert.deepEqual(yield* store.getLinkedCaptainResults!("paired", "other-machine", 0), []);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+  const checkPersonalSettlement = (mode: "active" | "off") =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projectId = ProjectId.make("personal-project");
+      const threadId = ThreadId.make("personal-thread");
+      yield* seedProject({
+        projectId,
+        title: "Personal",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("personal-create"),
+        threadId,
+        projectId,
+        createdBy: "user",
+        creationSource: "mobile",
+        title: "Question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "main",
+        worktreePath: null,
+      });
+      const snapshotAt = (yield* orchestrator.getThreadProjection(threadId)).thread.updatedAt;
+      const settle = (id: string) =>
+        orchestrator.dispatch({
+          type: "thread.auto-settle",
+          commandId: CommandId.make(id),
+          threadId,
+          snapshotAt,
+        });
+      const pilot = {
+        mode: "active" as const,
+        automatic: true,
+        mailbox: true,
+        reminders: false,
+        sidebar: true,
+        settlement: true,
+        focus: true,
+        roster: [],
+      };
+      yield* settings.updateSettings({ captainPilot: pilot });
+      const refusal = yield* settle("personal-auto").pipe(Effect.flip);
+      assert.match(String("cause" in refusal ? refusal.cause : refusal), /personal thread/i);
+      assert.equal((yield* store.getSettlementCandidates(threadId))[0]?.createdBy, "user");
+      const key = { host: "github.com", repository: "owner/project", number: 42 };
+      const link = (id: string) =>
+        orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make(id),
+          threadId,
+          ...key,
+          url: "https://github.com/owner/project/pull/42",
+          source: "created",
+        });
+      // Discovery also uses source "created". Only the subsequent creation receipt proves ownership.
+      yield* link("discovered");
+      const time = DateTime.formatIso(yield* DateTime.now);
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-link.sync",
+        commandId: CommandId.make("pr-merged"),
+        threadId,
+        ...key,
+        stack: null,
+        snapshot: {
+          state: "merged",
+          mergedAt: time,
+          updatedAt: time,
+          syncedAt: time,
+          title: "Fix",
+          headBranch: "feature",
+          baseBranch: "main",
+          isDraft: false,
+        },
+      });
+      const attempt = (id: string) =>
+        Effect.gen(function* () {
+          const [candidate] = yield* store.getSettlementCandidates(threadId);
+          yield* orchestrator.dispatch({
+            type: "thread.auto-settle",
+            threadId,
+            commandId: CommandId.make(id),
+            snapshotAt: candidate!.updatedAt,
+          });
+        });
+      yield* attempt("reference-only").pipe(Effect.flip);
+      yield* link("confirmed").pipe(Effect.provideService(Orchestrator.CreatedPullRequest, true));
+      const planner = { name: "build", project: projectId, captain: threadId };
+      yield* settings.updateSettings({ captainPilot: { ...pilot, roster: [planner] } });
+      yield* attempt("planner").pipe(Effect.flip);
+      yield* settings.updateSettings({ captainPilot: { ...pilot, mode } });
+      yield* attempt("confirmed-other-checkout");
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerTest)));
+  it.effect.each(["active", "off"] as const)(
+    "rechecks ownership before settling a personal thread across checkouts (%s)",
+    checkPersonalSettlement,
   );
   it.effect("gates captain settlement on current receipts and reopens for human action", () =>
     Effect.gen(function* () {
@@ -6651,6 +7571,8 @@ it.layer(Layer.fresh(layerSharedApplicationDataPlaneTest))("PR link events", (it
       );
       yield* link("restore-pr-stack", "stack");
       const stacked = yield* linkOf;
+      yield* link("promote-pr-manual", "manual");
+      assert.equal((yield* linkOf)?.source, "manual");
       yield* TestClock.adjust("1 hour");
       yield* orchestrator.dispatch({
         type: "thread.pull-request.unlink",

@@ -165,14 +165,16 @@ const NON_REPOSITORY_FATAL =
 /** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
+  linkedLaunch: boolean,
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
   GitVcsDriver.GitVcsDriver
 > {
   const git = yield* GitVcsDriver.GitVcsDriver;
+  // fork: like an invalid base ref, this rejects a linked launch before creating a worker.
   const unreadable = new OrchestratorMcpFailure({
-    code: "orchestration_error",
+    code: linkedLaunch ? "invalid_request" : "orchestration_error",
     message:
       "Could not read the project's current branch for the new worktree. No thread was created. Retry, or pass workspaceStrategy.",
   });
@@ -419,11 +421,30 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
         });
+      const sender = scope.client?.linked ? scope.client.senderThread : undefined;
+      const linkedCaptain =
+        sender &&
+        input.captain &&
+        input.clientRequestId &&
+        linkOrigin &&
+        Captain.acceptsLinked(scope.captainConfig) &&
+        input.message?.trim() &&
+        !input.scratch &&
+        !input.workflowRun &&
+        !input.delegatedFrom &&
+        !scope.thread
+          ? {
+              environmentId: sender.environmentId,
+              threadId: sender.threadId,
+              name: input.captain,
+              ticket: input.clientRequestId,
+            }
+          : undefined;
       const policy =
-        input.captain === undefined
+        linkedCaptain || input.captain === undefined
           ? undefined
           : Captain.live(scope.captainConfig, scope.captainDatabase);
-      if (input.captain !== undefined && !policy)
+      if (input.captain !== undefined && !policy && !linkedCaptain)
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message: "Captain management is off.",
@@ -434,7 +455,7 @@ const launchesThread = McpToolAccess.startsThreads(
             Captain.requirePolicy(
               !scope.thread?.subagent &&
                 caller?.activeRunId &&
-                !input.notifyOnCompletion &&
+                (!input.notifyOnCompletion || (policy.pilot.automatic && policy.pilot.mailbox)) &&
                 input.message?.trim() &&
                 !input.scratch,
               "active captain and local worker brief required.",
@@ -479,12 +500,14 @@ const launchesThread = McpToolAccess.startsThreads(
       if (
         launched &&
         replaying &&
-        (input.captain
-          ? launched.captainId !== caller?.id || !launched.tags?.includes("owner:" + input.captain)
-          : launched.captainId !== undefined &&
-            (launched.captainId !== caller?.id ||
-              input.notifyOnCompletion === false ||
-              !launched.tags?.includes("captain:return")))
+        (!Captain.sameLinkedOwner(launched.linkedCaptain, linkedCaptain) ||
+          (input.captain && !linkedCaptain
+            ? launched.captainId !== caller?.id ||
+              !launched.tags?.includes("owner:" + input.captain)
+            : launched.captainId !== undefined &&
+              (launched.captainId !== caller?.id ||
+                input.notifyOnCompletion === false ||
+                !launched.tags?.includes("captain:return"))))
       )
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -552,7 +575,10 @@ const launchesThread = McpToolAccess.startsThreads(
           if (remoteDefault !== null) {
             baseRef = remoteDefault;
           } else {
-            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+            const fallback = yield* defaultWorktreeStrategy(
+              project.workspaceRoot,
+              linkedCaptain !== undefined,
+            );
             baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
           }
           workspaceStrategy = {
@@ -653,7 +679,7 @@ const launchesThread = McpToolAccess.startsThreads(
         projectSettings !== undefined &&
         (projectSettings.defaultThreadEnvMode ??
           (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
-          ? yield* defaultWorktreeStrategy(project.workspaceRoot)
+          ? yield* defaultWorktreeStrategy(project.workspaceRoot, linkedCaptain !== undefined)
           : workspaceStrategy;
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
@@ -723,7 +749,7 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
-      let captain = input.captain;
+      let captain = linkedCaptain ? undefined : input.captain;
       let returnMail = !!(captain && scope.captainConfig?.automatic && scope.captainConfig.mailbox);
       if (replaying && launched) {
         returnMail = !!launched.captainId && !!launched.tags?.includes("captain:return");
@@ -739,13 +765,19 @@ const launchesThread = McpToolAccess.startsThreads(
         !scope.client &&
         caller?.activeRunId &&
         !caller.captainId &&
+        !caller.linkedCaptain &&
+        !caller.linkOrigin &&
         !caller.lineage.parentThreadId &&
         !caller.delegatedFrom &&
         !caller.lineage.workflowStep &&
         !caller.settledAt &&
         !input.scratch &&
         !input.workflowRun &&
-        !input.delegatedFrom &&
+        // Only a linked launch can create a delegated child. Some local
+        // callers repeat their own address when requesting a result.
+        (!input.delegatedFrom ||
+          (input.delegatedFrom.environmentId === scope.environmentId &&
+            input.delegatedFrom.threadId === caller.id)) &&
         input.message?.trim() &&
         input.notifyOnCompletion !== false
       ) {
@@ -812,6 +844,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? {}
           : { workflowRun: input.workflowRun }),
       }).pipe(
+        Effect.provideService(Captain.LinkedOwner, linkedCaptain),
         Effect.provideService(Captain.TagActor, caller),
         Effect.provideService(Captain.ReturnMail, returnMail),
         Effect.mapError((error) => {
@@ -864,11 +897,11 @@ const launchesThread = McpToolAccess.startsThreads(
         link,
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
-        ...(returnMail
+        ...(returnMail || linkedCaptain
           ? {
-              captain,
+              captain: linkedCaptain?.name ?? captain,
               delivery:
-                "Worker results go to t3_captain_mail. Pull at a natural break, read the worker, then ack. Use t3_thread_tag on the worker for human actions.",
+                "Pull t3_captain_mail at a natural break. Review each worker before ack. Finish verified work via review_finish, flag required user decisions with t3_thread_tag and keep uncertain work open.",
             }
           : {}),
         runId: run?.id ?? null,
@@ -886,7 +919,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         const { scope, threads, caller } = yield* loadCaller();
         const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+        if (
+          !launched.captain &&
+          input.notifyOnCompletion === true &&
+          caller !== undefined &&
+          launched.runId !== null
+        )
           yield* notifyWhenLaunchEnds(
             {
               callerId: caller.id,

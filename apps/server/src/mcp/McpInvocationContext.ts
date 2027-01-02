@@ -364,6 +364,7 @@ export const requireThreadScope = (scope: McpInvocationScope, operation: string)
 
 // fork: providers may cache the tool list for the entire life of a thread.
 // Discovery stays stable. Every call separately checks current enrollment.
+export const captainTagCandidate = (): boolean => linkedCallersOnly() || captainCandidate();
 export const captainCandidate = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);

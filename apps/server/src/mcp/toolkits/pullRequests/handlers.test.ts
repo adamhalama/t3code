@@ -633,7 +633,12 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
     it.effect("links several pull requests in one call", () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness({
-          thread: makeThread([makeLink(1), { ...makeLink(2), source: "stack-dismissed" }]),
+          thread: makeThread([
+            makeLink(1),
+            { ...makeLink(2), source: "stack-dismissed" },
+            makeLink(3, { source: "stack" }),
+            makeLink(4, { source: "stack" }),
+          ]),
         });
         const url = (number: number) => `https://github.com/t3tools/t3code/pull/${number}`;
         const result = yield* harness.call("link_pull_requests", {
@@ -650,6 +655,9 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           { type: "thread.pull-request.link", number: 3, source: "agent" },
         ]);
         expect(yield* Ref.get(harness.syncRequests)).toEqual([1]);
+        expect((yield* harness.call("link_pull_request", { url: url(4) })).alreadyLinked).toBe(
+          false,
+        );
       }),
     );
 

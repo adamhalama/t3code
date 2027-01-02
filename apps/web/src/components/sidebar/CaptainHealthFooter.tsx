@@ -37,7 +37,7 @@ import { formatDateTimeTimestamp } from "../../timestampFormat";
 import type { SidebarSection } from "../Sidebar.logic";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
-import { Popover, PopoverClose, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { toastManager } from "../ui/toast";
 
@@ -247,19 +247,15 @@ export function CaptainHealthFooter({
                               </>
                             );
                             return threadId ? (
-                              <PopoverClose
+                              <Button
                                 key={key}
-                                render={
-                                  <Button
-                                    size="sm-multiline"
-                                    variant="ghost"
-                                    className="group/entry w-full"
-                                  />
-                                }
+                                size="sm-multiline"
+                                variant="ghost"
+                                className="group/entry w-full"
                                 onClick={() => open(scopeThreadRef(environmentId, threadId))}
                               >
                                 {content}
-                              </PopoverClose>
+                              </Button>
                             ) : (
                               <div
                                 key={key}

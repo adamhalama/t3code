@@ -1,3 +1,4 @@
+import { isAwaitedWork } from "./RestartBackgroundNote.ts";
 import { shellRunSql } from "./shellRunSql.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
@@ -110,6 +111,7 @@ import {
   withPreviousProviderTurnUsage,
 } from "@t3tools/shared/orchestrationV2Timeline";
 import {
+  backgroundWorkHoldsCompletion,
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
@@ -1107,6 +1109,9 @@ export interface ProjectionStoreV2Shape {
     readonly import("@t3tools/contracts/orchestratorMcp").LinkedCaptainResult[],
     ProjectionStoreV2Error
   >;
+  readonly getRecoverableWorkers?: (
+    worker?: ThreadId,
+  ) => Effect.Effect<readonly import("./CaptainPolicy.ts").Recovery[], ProjectionStoreV2Error>;
   readonly getCaptainResults?: (
     threadId?: ThreadId,
   ) => Effect.Effect<readonly import("./CaptainMailbox.ts").WorkerResult[], ProjectionStoreV2Error>;
@@ -13764,6 +13769,87 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND NOT ${isSilentShellRun("r")}
         ORDER BY t.thread_id,r.ordinal LIMIT 100 OFFSET ${cursor}
       `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+    // A server notice for the first run proves the caller requested a result. An
+    // ordinary launch (including an explicit opt-out) has no such receipt.
+    const getRecoverableWorkers = (worker?: ThreadId) =>
+      sql<import("./CaptainPolicy.ts").Recovery>`
+      SELECT t.thread_id worker, c.thread_id captain, c.project_id project, r.ordinal, r.run_id run
+      FROM orchestration_v2_projection_messages n
+      CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id=n.payload_json->>'$.notification.source.launchedThreadId'
+      JOIN orchestration_v2_projection_threads c ON c.thread_id=t.payload_json->>'$.launchedFrom.threadId' AND c.thread_id=n.thread_id
+      JOIN orchestration_v2_projection_runs first ON first.thread_id=t.thread_id AND first.ordinal=1
+        AND n.message_id='message:launch-notice:here:'||t.thread_id||':'||first.run_id
+      JOIN orchestration_v2_projection_messages m ON m.message_id=first.payload_json->>'$.userMessageId'
+        AND m.thread_id=t.thread_id AND m.run_id=first.run_id AND m.role='user'
+      JOIN orchestration_v2_projection_runs r ON r.run_id=(
+        SELECT latest.run_id FROM orchestration_v2_projection_runs latest WHERE latest.thread_id=t.thread_id
+          AND NOT ${isSilentShellRun("latest")} ORDER BY latest.ordinal DESC LIMIT 1)
+      WHERE n.message_id GLOB 'message:launch-notice:here:*' AND t.thread_id!=c.thread_id
+        ${worker === undefined ? sql`` : sql`AND t.thread_id=${worker}`}
+        AND t.archived_at IS NULL AND t.deleted_at IS NULL AND c.archived_at IS NULL AND c.deleted_at IS NULL
+        AND t.payload_json->>'$.createdBy'='agent' AND t.payload_json->>'$.creationSource'='mcp'
+        AND t.payload_json->>'$.launchedFrom.environmentId' IS NULL
+        AND t.payload_json->>'$.captainId' IS NULL AND t.payload_json->>'$.linkedCaptain' IS NULL
+        AND t.payload_json->>'$.captainFromOrdinal' IS NULL AND t.payload_json->>'$.linkOrigin' IS NULL
+        AND t.payload_json->>'$.settledAt' IS NULL AND t.payload_json->>'$.settledOverride' IS NULL
+        AND t.payload_json->>'$.pinnedAt' IS NULL AND t.payload_json->>'$.snoozedUntil' IS NULL
+        AND t.payload_json->>'$.autoSettleDisabledAt' IS NULL AND t.payload_json->>'$.guestShare' IS NULL
+        AND t.payload_json->>'$.lineage.parentThreadId' IS NULL AND t.payload_json->>'$.handoff' IS NULL
+        AND t.payload_json->>'$.delegatedFrom' IS NULL AND t.payload_json->>'$.workflowRun' IS NULL
+        AND t.payload_json->>'$.lineage.sideChat' IS NOT 1 AND t.payload_json->>'$.lineage.workflowStep' IS NOT 1
+        AND NOT EXISTS (SELECT 1 FROM json_each(t.payload_json,'$.tags')
+          WHERE value GLOB 'owner:*' OR value GLOB 'captain:*' OR value GLOB 'watch:*' OR value GLOB 'action:*'
+            OR value GLOB 'verified:*' OR value GLOB 'release:*' OR value GLOB 'scope:*')
+        AND c.payload_json->>'$.settledAt' IS NULL AND c.payload_json->>'$.settledOverride' IS NOT 'settled'
+        AND c.payload_json->>'$.linkOrigin' IS NULL AND c.payload_json->>'$.linkedCaptain' IS NULL
+        AND c.payload_json->>'$.captainId' IS NULL AND c.payload_json->>'$.lineage.parentThreadId' IS NULL
+        AND c.payload_json->>'$.delegatedFrom' IS NULL AND c.payload_json->>'$.handoff' IS NULL
+        AND m.payload_json->>'$.senderThreadId'=c.thread_id AND m.payload_json->>'$.creationSource'='mcp'
+        AND m.payload_json->>'$.linkedSender' IS NULL
+        AND n.payload_json->>'$.creationSource'='server' AND n.payload_json->>'$.notification.source.kind'='system'
+        AND r.status='completed' AND r.completed_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_messages u WHERE u.thread_id=t.thread_id
+          AND u.role='user' AND (u.payload_json->>'$.createdBy' IS NOT 'agent'
+            OR u.payload_json->>'$.context.guest' IS NOT NULL OR u.payload_json->>'$.scheduledTaskId' IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs busy WHERE busy.thread_id=t.thread_id
+          AND busy.status IN ('queued','preparing','starting','running','waiting'))
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests pending
+          WHERE pending.thread_id=t.thread_id AND pending.status='pending')
+      `.pipe(
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+        Effect.flatMap((rows) =>
+          Effect.filter(
+            rows,
+            Effect.fnUntraced(function* (row) {
+              // A restart records lost tasks on the latest started run, even a silent compaction.
+              const notes = yield* sql<PayloadRow>`
+                SELECT payload_json FROM orchestration_v2_projection_runs
+                WHERE thread_id=${row.worker} AND ordinal>=${row.ordinal}
+                  AND json_array_length(payload_json,'$.restartCancelledBackgroundWork')>0
+              `.pipe(Effect.mapError(controlReadError(row.worker)));
+              for (const note of notes) {
+                const run = yield* decodeRunPayload(note.payload_json).pipe(
+                  Effect.mapError(controlReadError(row.worker)),
+                );
+                if (run.restartCancelledBackgroundWork?.some(isAwaitedWork)) return false;
+              }
+              const workerShell = yield* getThreadShell(row.worker);
+              if (
+                !workerShell ||
+                workerShell.status !== "completed" ||
+                workerShell.latestRunId !== row.run ||
+                workerShell.activeRunId ||
+                workerShell.activityRunStatus ||
+                workerShell.hasActionableProposedPlan ||
+                backgroundWorkHoldsCompletion(workerShell.pendingBackgroundTasks ?? [])
+              )
+                return false;
+              const planner = yield* getThreadShell(row.captain);
+              return !!planner && planner.status !== "failed";
+            }),
+          ),
+        ),
+      );
     const getCaptainResults = (threadId?: ThreadId) =>
       sql<import("./CaptainMailbox.ts").WorkerResult>`
         SELECT t.thread_id AS worker, json_extract(t.payload_json, '$.captainId') AS captain,
@@ -15163,6 +15249,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findThread: readOnReader(findThread),
       getLinkedCaptainWorkers: readOnReader(getLinkedCaptainWorkers),
       getLinkedCaptainResults: readOnReader(getLinkedCaptainResults),
+      getRecoverableWorkers: readOnReader(getRecoverableWorkers),
       getCaptainResults: readOnReader(getCaptainResults),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),

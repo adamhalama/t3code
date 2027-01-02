@@ -5790,14 +5790,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
-    if (command.type === "thread.tag.set" && command.tag === "captain:return")
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "Worker return routing is fixed at launch.",
-      });
     let captainTags: readonly string[] | undefined;
-    if (
+    let recovered: Captain.Recovery | undefined;
+    if (command.type === "thread.tag.set" && command.tag === "captain:return") {
+      // Only the server sweep can supply this context. Re-read the original
+      // launch and latest run while holding both planner and worker locks.
+      const snapshot = yield* Captain.WriteSnapshot;
+      const recovery = snapshot?.recovery;
+      const pilot = snapshot?.pilot;
+      const owner = pilot?.roster.find(
+        (row) => row.captain === recovery?.captain && row.project === recovery.project,
+      );
+      if (
+        !recovery ||
+        !pilot ||
+        !Captain.acceptsLinked(pilot) ||
+        !owner ||
+        !command.tagged ||
+        recovery.worker !== thread.id ||
+        pilot.roster.some((row) => representsCaptain(row, thread.id)) ||
+        pilot.followUps?.some((item) => item.thread === thread.id && item.run === recovery.run) ||
+        thread.tags?.some(hasCaptainPrefix) ||
+        thread.lineage.sideChat ||
+        thread.lineage.workflowStep ||
+        !projectionStore.getRecoverableWorkers
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Worker return routing is fixed at launch.",
+        });
+      }
+      const [current] = yield* projectionStore
+        .getRecoverableWorkers(thread.id)
+        .pipe(mapDispatchError(command));
+      if (
+        !current ||
+        current.captain !== recovery.captain ||
+        current.run !== recovery.run ||
+        current.project !== recovery.project ||
+        current.ordinal !== recovery.ordinal
+      )
+        return;
+      recovered = current;
+      captainTags = [...(thread.tags ?? []), "owner:" + owner.name, "captain:return"];
+    } else if (
       command.type === "thread.tag.set" &&
       hasCaptainPrefix(command.tag) &&
       (thread.linkedCaptain ||
@@ -6867,6 +6904,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return {
               ...thread,
               tags: captainTags,
+              ...(recovered
+                ? { captainId: recovered.captain, captainFromOrdinal: recovered.ordinal }
+                : {}),
               updatedAt: changedAt,
               captainTagsChangedAtMs: DateTime.toEpochMillis(changedAt),
               ...(reopen && thread.settledOverride === "settled"
@@ -20659,6 +20699,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       current.mode === "active"
         ? snapshot?.pilot?.mode === "active" &&
           current.mailbox === snapshot.pilot.mailbox &&
+          (!snapshot.recovery ||
+            (current.automatic === true &&
+              Equal.equals(current.followUps, snapshot.pilot.followUps))) &&
           (command.type !== "thread.settle" ||
             Equal.equals(current.followUps, snapshot.pilot.followUps)) &&
           Equal.equals(current.roster, snapshot.pilot.roster)
@@ -21231,6 +21274,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
     );
+    if (command.type === "thread.tag.set" && command.tag === "captain:return") {
+      const owner = (yield* Captain.WriteSnapshot)?.recovery?.captain;
+      if (owner && owner !== command.threadId)
+        return yield* threadDispatch.withLock(owner, dispatch);
+    }
     if (command.type === "thread.settle") {
       const review = yield* Captain.ReviewFinish;
       if (review) {

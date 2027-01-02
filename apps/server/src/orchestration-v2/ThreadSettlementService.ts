@@ -586,6 +586,44 @@ export const make = Effect.gen(function* () {
       settings.captainPilot.mailbox &&
       projections.getCaptainResults
     ) {
+      const pilot = settings.captainPilot;
+      if (
+        threadId === undefined &&
+        pilot.automatic &&
+        pilot.roster.length &&
+        projections.getRecoverableWorkers
+      ) {
+        for (const recovery of yield* projections.getRecoverableWorkers()) {
+          if (
+            !pilot.roster.some(
+              (row) => row.captain === recovery.captain && row.project === recovery.project,
+            ) ||
+            pilot.roster.some((row) => representsCaptain(row, recovery.worker)) ||
+            pilot.followUps?.some(
+              (item) => item.thread === recovery.worker && item.run === recovery.run,
+            )
+          )
+            continue;
+          yield* orchestrator
+            .dispatch({
+              type: "thread.tag.set",
+              threadId: recovery.worker,
+              tag: "captain:return",
+              tagged: true,
+              commandId: CommandId.make("server:recover-worker:" + (yield* random.uuidV4())),
+            })
+            .pipe(
+              Effect.provideService(Captain.WriteSnapshot, { pilot, recovery }),
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  // A startup sample may already have counted this worker as unassigned.
+                  if (result.storedEvents.length && lastHour !== undefined) lastHour = -1;
+                }),
+              ),
+              Effect.catch(() => Effect.logDebug("Worker ownership recovery deferred.")),
+            );
+        }
+      }
       const results = yield* projections.getCaptainResults(threadId);
       if (results.length) {
         const policy = Captain.live(

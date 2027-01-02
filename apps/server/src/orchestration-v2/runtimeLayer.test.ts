@@ -2923,6 +2923,184 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }).pipe(Effect.provideService(LegacyTags, true)),
   );
 
+  it.effect("recovers only proven local returns and never replays earlier runs", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectId = ProjectId.make("legacy-project");
+      const captain = ThreadId.make("original-launcher");
+      const worker = ThreadId.make("mcp:legacy");
+      yield* seedProject({
+        projectId,
+        title: "Jobs",
+        workspaceRoot: "/workspace/project",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const base = {
+        type: "thread.create" as const,
+        projectId,
+        title: "Jobs",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+      };
+      yield* orchestrator.dispatch({
+        ...base,
+        threadId: captain,
+        commandId: CommandId.make("planner"),
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* settings.updateSettings({
+        captainPilot: {
+          mode: "active",
+          automatic: true,
+          mailbox: true,
+          reminders: false,
+          sidebar: true,
+          settlement: false,
+          roster: [{ name: "auto", captain, project: projectId }],
+        },
+      });
+      const pilot = (yield* settings.getSettings).captainPilot;
+      yield* orchestrator.dispatch({
+        ...base,
+        threadId: worker,
+        commandId: CommandId.make("legacy"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        launchedFrom: { threadId: captain },
+        initialMessage: {
+          messageId: MessageId.make("legacy-msg"),
+          senderThreadId: captain,
+          text: "test",
+          attachments: [],
+        },
+      });
+      const finish = Effect.fnUntraced(function* () {
+        const run = (yield* orchestrator.getThreadProjection(worker)).runs.at(-1)!;
+        const end = DateTime.add(run.requestedAt, { milliseconds: 100 });
+        yield* sink.write({
+          events: [
+            {
+              type: "run.updated",
+              threadId: worker,
+              id: EventId.make("done-" + run.ordinal),
+              runId: run.id,
+              occurredAt: end,
+              payload: {
+                ...run,
+                status: "completed",
+                startedAt: run.requestedAt,
+                completedAt: end,
+              },
+            },
+          ],
+        });
+        return run.id;
+      });
+      const first = yield* finish();
+      const recover = {
+        type: "thread.tag.set" as const,
+        threadId: worker,
+        tag: "captain:return",
+        tagged: true,
+      };
+      yield* orchestrator
+        .dispatch({ ...recover, commandId: CommandId.make("forged") })
+        .pipe(Effect.flip);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("notice"),
+        threadId: captain,
+        messageId: MessageId.make("message:launch-notice:here:" + worker + ":" + first),
+        text: "Done",
+        notification: {
+          source: { kind: "system", launchedThreadId: worker },
+          threads: [{ threadId: worker }],
+          outcome: "completed",
+          summary: "Done",
+        },
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const [old] = yield* store.getRecoverableWorkers!();
+      assert.equal(old?.captain, captain);
+      const loseWork = Effect.fnUntraced(function* (runId: RunId) {
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("lost-" + runId),
+              type: "run.background-work-cancelled",
+              threadId: worker,
+              runId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                runId,
+                restartCancelledBackgroundWork: [
+                  { kind: "monitor", label: "build", awaited: true },
+                ],
+              },
+            },
+          ],
+        });
+      });
+      yield* loseWork(first);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      const next = (id: string, compact = false) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId: worker,
+          messageId: MessageId.make("legacy-" + id),
+          text: compact ? "/compact" : "Again",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: compact ? "server" : "mcp",
+          ...(compact ? {} : { senderThreadId: captain }),
+        });
+      yield* next("next");
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      yield* finish();
+      yield* orchestrator
+        .dispatch({ ...recover, commandId: CommandId.make("stale") })
+        .pipe(Effect.provideService(WriteSnapshot, { pilot, recovery: old! }));
+      yield* next("compact", true);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      const compact = yield* finish();
+      assert.equal((yield* store.getRecoverableWorkers!())[0]?.ordinal, 2);
+      yield* loseWork(compact);
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      yield* next("resume");
+      const latest = yield* finish();
+      const [fresh] = yield* store.getRecoverableWorkers!();
+      assert.equal(fresh?.ordinal, 4);
+      const previousHold = {
+        ...pilot,
+        followUps: [{ thread: worker, run: first, action: "Test" as const }],
+      };
+      yield* settings.updateSettings({ captainPilot: previousHold });
+      yield* orchestrator
+        .dispatch({ ...recover, commandId: CommandId.make("recover") })
+        .pipe(Effect.provideService(WriteSnapshot, { pilot: previousHold, recovery: fresh! }));
+      assert.deepEqual(yield* store.getRecoverableWorkers!(), []);
+      assert.deepEqual(
+        (yield* store.getCaptainResults!(worker)).map((r) => [r.captain, r.run]),
+        [[captain, latest]],
+      );
+      assert.equal((yield* orchestrator.getThreadShell(worker))?.captainId, captain);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect(
     "persists automatic captain return routing and finds results even on a pinned worker",
     () =>

@@ -86,10 +86,16 @@ export const ReviewFinish = Context.Reference<
     ))
   | undefined
 >("t3/captain/reviewFinish", { defaultValue: () => undefined });
-export const WriteSnapshot = Context.Reference<{ pilot: CaptainPilot | undefined } | undefined>(
-  "t3/captain/writeSnapshot",
-  { defaultValue: () => undefined },
-);
+export type Recovery = {
+  worker: ThreadId;
+  captain: ThreadId;
+  project: string;
+  ordinal: number;
+  run: RunId;
+};
+export const WriteSnapshot = Context.Reference<
+  { pilot: CaptainPilot | undefined; recovery?: Recovery } | undefined
+>("t3/captain/writeSnapshot", { defaultValue: () => undefined });
 export const ReturnMail = Context.Reference<boolean>("t3/captain/return", {
   defaultValue: () => false,
 });

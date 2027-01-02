@@ -165,14 +165,16 @@ const NON_REPOSITORY_FATAL =
 /** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
+  linkedLaunch: boolean,
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
   GitVcsDriver.GitVcsDriver
 > {
   const git = yield* GitVcsDriver.GitVcsDriver;
+  // fork: like an invalid base ref, this rejects a linked launch before creating a worker.
   const unreadable = new OrchestratorMcpFailure({
-    code: "orchestration_error",
+    code: linkedLaunch ? "invalid_request" : "orchestration_error",
     message:
       "Could not read the project's current branch for the new worktree. No thread was created. Retry, or pass workspaceStrategy.",
   });
@@ -453,7 +455,7 @@ const launchesThread = McpToolAccess.startsThreads(
             Captain.requirePolicy(
               !scope.thread?.subagent &&
                 caller?.activeRunId &&
-                !input.notifyOnCompletion &&
+                (!input.notifyOnCompletion || (policy.pilot.automatic && policy.pilot.mailbox)) &&
                 input.message?.trim() &&
                 !input.scratch,
               "active captain and local worker brief required.",
@@ -573,7 +575,10 @@ const launchesThread = McpToolAccess.startsThreads(
           if (remoteDefault !== null) {
             baseRef = remoteDefault;
           } else {
-            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+            const fallback = yield* defaultWorktreeStrategy(
+              project.workspaceRoot,
+              linkedCaptain !== undefined,
+            );
             baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
           }
           workspaceStrategy = {
@@ -674,7 +679,7 @@ const launchesThread = McpToolAccess.startsThreads(
         projectSettings !== undefined &&
         (projectSettings.defaultThreadEnvMode ??
           (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
-          ? yield* defaultWorktreeStrategy(project.workspaceRoot)
+          ? yield* defaultWorktreeStrategy(project.workspaceRoot, linkedCaptain !== undefined)
           : workspaceStrategy;
       // An omitted startFromOrigin follows the new-worktree setting, as the composer and
       // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
@@ -761,13 +766,18 @@ const launchesThread = McpToolAccess.startsThreads(
         caller?.activeRunId &&
         !caller.captainId &&
         !caller.linkedCaptain &&
+        !caller.linkOrigin &&
         !caller.lineage.parentThreadId &&
         !caller.delegatedFrom &&
         !caller.lineage.workflowStep &&
         !caller.settledAt &&
         !input.scratch &&
         !input.workflowRun &&
-        !input.delegatedFrom &&
+        // Only a linked launch can create a delegated child. Some local
+        // callers repeat their own address when requesting a result.
+        (!input.delegatedFrom ||
+          (input.delegatedFrom.environmentId === scope.environmentId &&
+            input.delegatedFrom.threadId === caller.id)) &&
         input.message?.trim() &&
         input.notifyOnCompletion !== false
       ) {
@@ -891,7 +901,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? {
               captain: linkedCaptain?.name ?? captain,
               delivery:
-                "Worker results go to t3_captain_mail. Pull at a natural break, read the worker, then ack. Use t3_thread_tag on the worker for human actions.",
+                "Pull t3_captain_mail at a natural break. Review each worker before ack. Finish verified work via review_finish, flag required user decisions with t3_thread_tag and keep uncertain work open.",
             }
           : {}),
         runId: run?.id ?? null,

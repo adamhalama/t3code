@@ -108,6 +108,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
       const {
         delegatedFrom: _delegatedFrom,
         launchedFrom: _launchedFrom,
+        captainReview: _captainReview,
         captainId: _captainId,
         linkedCaptain: _linkedCaptain,
         captainTagsChangedAtMs: _review,

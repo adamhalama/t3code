@@ -66,12 +66,27 @@ section(
       t.title,
       rows.find(
         (r) =>
-          r.captain === t.captain &&
+          (r.captain === t.captain || r.predecessors?.some((old) => old.captain === t.captain)) &&
           (r.project === t.project_id || JSON.parse(t.tags ?? "[]").includes("captain:return")),
       )?.name ?? "unassigned",
       state(t),
       JSON.parse(t.tags ?? "[]").join(", "),
     ]),
+);
+section(
+  "Reviewed settlements",
+  read(NodePath.join(root, "statev2.sqlite"), (db) =>
+    db
+      .prepare(`select thread_id, json_extract(payload_json,'$.captainReview') review
+      from orchestration_v2_projection_threads
+      where deleted_at is null and json_extract(payload_json,'$.settledAt') is not null
+        and json_extract(payload_json,'$.captainReview') is not null order by updated_at desc`)
+      .all()
+      .map(({ thread_id, review }) => {
+        const r = JSON.parse(review);
+        return [r.at, thread_id, r.runId, r.environmentId, r.threadId, r.reason];
+      }),
+  ),
 );
 const path = file + ".captains.sqlite";
 if (!NodeFS.existsSync(path)) console.log("\nMailbox has not been initialized.");
@@ -100,16 +115,14 @@ else
         .all()
         .map((r) => [r.name, r.state, r.digest]),
     );
-    const inbox = db
-      .prepare("select 1 from sqlite_master where type='view' and name='captain_inbox'")
-      .get()
-      ? "captain_inbox"
-      : "authorized_mail";
+    const view = db.prepare("select 1 from sqlite_master where type='view' and name=?");
+    const inbox =
+      ["captain_inbox_v2", "captain_inbox"].find((name) => view.get(name)) ?? "authorized_mail";
     section(
       "Mail",
       db
         .prepare(`select m.*,a.until_at,a.id authorized,
- (select count(*) from notice n,json_each(n.items) j where n.recipient=m.recipient and j.value=m.id and n.status!='skipped') attempts
+ (select count(*) from notice n,json_each(n.items) j where j.value=m.id and n.status!='skipped') attempts
  from mail m left join ${inbox} a on a.id=m.id order by m.posted`)
         .all()
         .map((r) => {
@@ -123,7 +136,11 @@ else
                   ? r.state
                   : !r.authorized || (r.until_at !== null && r.until_at <= now)
                     ? "expired or cancelled"
-                    : !rows.some((c) => c.name === r.recipient)
+                    : !rows.some(
+                          (c) =>
+                            c.name === r.recipient ||
+                            c.predecessors?.some((old) => old.name === r.recipient),
+                        )
                       ? "recipient removed"
                       : !enabled
                         ? "reminders off"

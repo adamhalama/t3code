@@ -8,6 +8,7 @@ import {
   PositiveInt,
   ProjectId,
   TrimmedNonEmptyString,
+  ThreadId,
 } from "./baseSchemas.ts";
 import {
   PullRequestActor,
@@ -153,6 +154,8 @@ export const ThreadPullRequestLink = Schema.Struct({
   /** An actual browser or clone URL; older agent display URLs may be synthesized. */
   repositoryWebUrl: Schema.optional(TrimmedNonEmptyString),
   source: ThreadPullRequestLinkSource,
+  /** Confirmed creation, unlike opening or discovering an existing PR. Never inherited by a fork. */
+  createdInThreadId: Schema.optional(ThreadId),
   reviewTarget: Schema.optional(Schema.Boolean),
   linkedAt: IsoDateTime,
   snapshot: Schema.NullOr(ThreadPullRequestSnapshot),

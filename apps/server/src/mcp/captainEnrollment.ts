@@ -1,6 +1,5 @@
 import * as Effect from "effect/Effect";
-import * as Equal from "effect/Equal";
-import type { CaptainPilot } from "@t3tools/contracts/threadTags";
+import { enrollCaptain } from "../orchestration-v2/CaptainEnrollment.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type * as ServerSettings from "../serverSettings.ts";
 import { launchCommandId, unavailable } from "./threadAccess.ts";
@@ -14,28 +13,10 @@ export const enrollLauncher = Effect.fn("mcp.enrollLauncher")(function* (
   service: ServerSettings.ServerSettingsService["Service"],
 ) {
   const name = "auto-" + (yield* launchCommandId(environment, id)).slice(-16);
-  let current = (yield* service.getSettings.pipe(Effect.mapError(unavailable))).captainPilot;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    if (current.mode !== "active" || !current.mailbox || !current.automatic) break;
-    const present = current.roster.find((r) => r.captain === id);
-    if (present) {
-      if (present.project === project) return { pilot: current, name: present.name };
-      break;
-    }
-    if (current.roster.length >= 100 || current.roster.some((r) => r.name === name)) break;
-    const before: CaptainPilot = current;
-    current = (yield* service
-      .updateSettings(
-        {
-          captainPilot: {
-            ...before,
-            roster: [...before.roster, { name, captain: id, project, automatic: true }],
-          },
-        },
-        (s) => Equal.equals(s.captainPilot, before),
-      )
-      .pipe(Effect.mapError(unavailable))).captainPilot;
-  }
+  const enrolled = yield* enrollCaptain(id, project, name, service).pipe(
+    Effect.mapError(unavailable),
+  );
+  if (enrolled) return enrolled;
   return yield* new OrchestratorMcpFailure({
     code: "capability_denied",
     message:

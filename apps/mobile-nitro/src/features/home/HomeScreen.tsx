@@ -1,3 +1,13 @@
+import {
+  captainHealthRows,
+  captainHealthPanel,
+  captainHealthLines,
+  type CaptainHealthPanel,
+  plannerWarnings,
+} from "@t3tools/client-runtime/state/captainPlacement";
+// fork: render the same server-backed warnings above the ordinary thread list.
+import { Icon } from "../../ui/Icon.tsx";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
@@ -101,6 +111,7 @@ import {
   type ListItem,
   type ListRenderers,
   type ViewRef,
+  Text,
   View,
 } from "nitro-ui-renderer";
 
@@ -207,7 +218,7 @@ import {
 import { useBottomInset, useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
-type ShelfKind = "working" | "snoozed" | "settled";
+type ShelfKind = "unassigned" | "managed" | "working" | "snoozed" | "settled";
 
 const SELECTION_DISMISS_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "back",
@@ -218,6 +229,8 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // Card and slim rows are different view trees; separate cell types let UIKit reuse a cell that
 // already holds the right one, so React updates it instead of rebuilding it mid-scroll.
 type Rows = {
+  health: CaptainHealthPanel;
+  planner: ReturnType<typeof plannerWarnings>[number];
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
@@ -250,6 +263,7 @@ type Rows = {
   };
   shelf: {
     readonly kind: ShelfKind;
+    readonly activity: string | null;
     readonly count: number;
     readonly expanded: boolean;
     readonly onToggle: () => void;
@@ -272,7 +286,119 @@ const SHELF_PREFERENCE = {
   settled: "threadListSettledShelfExpanded",
 } as const;
 
+function CaptainHealth({ row }: { readonly row: CaptainHealthPanel }) {
+  const [expanded, setExpanded] = useState(false);
+  const [detail, setDetail] = useState<string | null>(null);
+  const theme = useTheme();
+  const color = {
+    routine: theme.muted,
+    urgent: theme.danger,
+    unknown: theme.muted,
+    healthy: theme.done,
+    warning: theme.warningForeground,
+  }[row.status];
+  return (
+    <View layout={{ paddingHorizontal: 20 }}>
+      <Pressable
+        onPress={() => setExpanded((value) => !value)}
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          minHeight: 44,
+          paddingVertical: 8,
+        }}
+      >
+        <View layout={{ width: 8, height: 8 }} style={{ background: color, cornerRadius: 4 }} />
+        <Text
+          fontSize={14}
+          color={theme.foreground}
+          numberOfLines={0}
+          layout={{ flex: 1, minWidth: 0 }}
+        >
+          {row.label}
+        </Text>
+        <Icon name={expanded ? "chevron.down" : "chevron.right"} size={12} color={theme.muted} />
+      </Pressable>
+      {expanded ? (
+        <View layout={{ paddingLeft: 16, paddingBottom: 8 }}>
+          {captainHealthLines(row, detail).map(
+            ({ key, title, toggle, target, warning, nested }) => {
+              const text = (
+                <Text
+                  fontSize={13}
+                  color={
+                    warning
+                      ? theme.warningForeground
+                      : target || toggle
+                        ? theme.foreground
+                        : theme.muted
+                  }
+                  numberOfLines={target ? 2 : 0}
+                  layout={{
+                    paddingLeft: nested ? 12 : 0,
+                    ...(target || toggle ? { flex: 1, minWidth: 0 } : { paddingVertical: 4 }),
+                  }}
+                >
+                  {title}
+                </Text>
+              );
+              return target || toggle ? (
+                <Pressable
+                  key={key}
+                  onPress={() =>
+                    target
+                      ? openAppLink({ kind: "thread", ...target })
+                      : setDetail(detail === toggle ? null : (toggle ?? null))
+                  }
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    minHeight: 44,
+                    paddingVertical: 8,
+                  }}
+                >
+                  {text}
+                  <Icon
+                    name={detail === toggle ? "chevron.down" : "chevron.right"}
+                    size={12}
+                    color={theme.muted}
+                  />
+                </Pressable>
+              ) : (
+                <View key={key}>{text}</View>
+              );
+            },
+          )}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function PlannerWarning({ row }: { row: Rows["planner"] }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      onPress={() =>
+        openAppLink({ kind: "thread", environmentId: row.environmentId, threadId: row.threadId })
+      }
+      layout={{ paddingHorizontal: 20, paddingVertical: 8, minHeight: 44 }}
+    >
+      <Text fontSize={14} color={theme.warningForeground} numberOfLines={1}>
+        {row.title}
+      </Text>
+      <Text fontSize={13} color={theme.warningForeground} numberOfLines={0}>
+        {row.detail}
+      </Text>
+    </Pressable>
+  );
+}
+
 const chatRenderers: ListRenderers<Rows> = {
+  health: ({ item }) => <CaptainHealth key={item.key} row={item.data} />,
+  planner: ({ item }) => <PlannerWarning row={item.data} />,
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
@@ -298,6 +424,7 @@ const chatRenderers: ListRenderers<Rows> = {
   shelf: ({ item }) => (
     <ShelfHeader
       kind={item.data.kind}
+      activity={item.data.activity}
       count={item.data.count}
       expanded={item.data.expanded}
       onToggle={item.data.onToggle}
@@ -364,6 +491,8 @@ function measureChatRows(
   }
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
+    health: measured("health"),
+    planner: measured("planner"),
     chips: measured("chips"),
     group: measured("group"),
     thread: measured("thread"),
@@ -398,6 +527,8 @@ function threadRowCellType(
 }
 
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
+  health: ({ data: a }, { data: b }) => a === b,
+  planner: (a, b) => a.data.title === b.data.title && a.data.detail === b.data.detail,
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
   group: (left, right) =>
@@ -435,6 +566,7 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
+    left.data.activity === right.data.activity &&
     left.data.count === right.data.count &&
     left.data.expanded === right.data.expanded &&
     left.data.sidebarPane === right.data.sidebarPane,
@@ -960,6 +1092,8 @@ function ChatsContent() {
     pendingOrder,
     layoutTime,
   ]);
+  const [managedExpanded, setManagedExpanded] = useState(false);
+  const [unassignedExpanded, setUnassignedExpanded] = useState(false);
   const {
     threadListWorkingShelfExpanded: workingShelfExpanded,
     threadListSnoozedShelfExpanded: snoozedShelfExpanded,
@@ -1019,6 +1153,8 @@ function ChatsContent() {
         now: layoutTime,
         workingShelfEnabled,
         workingShelfExpanded,
+        managedExpanded,
+        unassignedExpanded,
         projectFolders,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
@@ -1043,6 +1179,8 @@ function ChatsContent() {
       layoutTime,
       workingShelfEnabled,
       workingShelfExpanded,
+      managedExpanded,
+      unassignedExpanded,
       projectFolders,
       inbox,
       snoozedShelfExpanded,
@@ -1077,8 +1215,14 @@ function ChatsContent() {
         items: layout.items,
         pendingTasks,
         projectFolders: layout.projectFolders,
+        managedThreads: layout.managedThreads ?? [],
+        managedHeaderIndex: layout.managedHeaderIndex ?? null,
+        unassignedThreads: layout.unassignedThreads ?? [],
+        unassignedHeaderIndex: layout.unassignedHeaderIndex ?? null,
         workingCount: layout.workingCount,
         workingShelfExpanded,
+        managedExpanded,
+        unassignedExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
         snoozedCount: layout.snoozedCount,
         snoozedShelfExpanded,
@@ -1095,6 +1239,8 @@ function ChatsContent() {
       layout,
       pendingTasks,
       workingShelfExpanded,
+      managedExpanded,
+      unassignedExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
       snoozeLabelNow,
@@ -1351,6 +1497,8 @@ function ChatsContent() {
     ],
   );
   const toggleShelf = useCallback((kind: ShelfKind) => {
+    if (kind === "managed") return setManagedExpanded((v) => !v);
+    if (kind === "unassigned") return setUnassignedExpanded((v) => !v);
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
@@ -1439,7 +1587,11 @@ function ChatsContent() {
   // avoiding re-renders at cold launch and on every navigation-bar collapse frame while scrolling.
   const mightFitShelves =
     items.length * SHELF_MIN_HEIGHT < height &&
-    (layout.workingCount > 0 || layout.snoozedCount > 0 || layout.settledCount > 0);
+    (layout.workingCount > 0 ||
+      (layout.unassignedCount ?? 0) > 0 ||
+      (layout.managedCount ?? 0) > 0 ||
+      layout.snoozedCount > 0 ||
+      layout.settledCount > 0);
   const topInset = useSafeArea(
     ...(Platform.OS === "ios" && mightFitShelves ? ["top" as const] : []),
   ).top;
@@ -1477,7 +1629,44 @@ function ChatsContent() {
     [rows, renderers, horizontalInsets.left, horizontalInsets.right, listBottomPadding],
   );
 
+  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const warnings = useMemo(
+    () => (searching ? [] : plannerWarnings(serverConfigs, m, olderSettledScopes, hidden)),
+    [searching, serverConfigs, m, olderSettledScopes, hidden],
+  );
+  const health = useMemo(
+    () =>
+      searching
+        ? null
+        : captainHealthPanel(
+            captainHealthRows(
+              serverConfigs,
+              Date.parse(now),
+              m,
+              olderSettledScopes,
+              hidden,
+              threads,
+              [...(layout.unassignedThreads ?? []), ...(layout.managedThreads ?? [])],
+              [...connectedEnvironmentIds],
+            ),
+            m,
+          ),
+    [
+      searching,
+      serverConfigs,
+      now,
+      m,
+      olderSettledScopes,
+      hidden,
+      threads,
+      layout.unassignedThreads,
+      layout.managedThreads,
+      connectedEnvironmentIds,
+    ],
+  );
   const hasAnyThreads =
+    health !== null ||
+    warnings.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
     layout.settledCount > 0 ||
@@ -1514,6 +1703,13 @@ function ChatsContent() {
           ]
         : [];
     const listRows: ListItem<Rows>[] = [];
+    if (health) listRows.push({ type: "health", key: "health", data: health });
+    for (const row of warnings)
+      listRows.push({
+        type: "planner",
+        key: "planner:" + row.key,
+        data: row,
+      });
     let includesThread = false;
     for (const entry of items) {
       if (entry.type === "list-thread") {
@@ -1606,17 +1802,20 @@ function ChatsContent() {
         });
       } else {
         const kind: ShelfKind =
-          entry.type === "list-working-shelf"
-            ? "working"
-            : entry.type === "list-snoozed-shelf"
-              ? "snoozed"
-              : "settled";
+          entry.type === "list-worker-shelf"
+            ? entry.shelf
+            : entry.type === "list-working-shelf"
+              ? "working"
+              : entry.type === "list-snoozed-shelf"
+                ? "snoozed"
+                : "settled";
         listRows.push({
           type: "shelf",
           key: entry.key,
           data: {
             kind,
             count: entry.count,
+            activity: entry.type === "list-worker-shelf" ? entry.activity : null,
             expanded: entry.expanded,
             onToggle: () => toggleShelf(kind),
             sidebarPane: inSidebar,
@@ -1674,6 +1873,8 @@ function ChatsContent() {
   }, [
     focused,
     hasAnyThreads,
+    health,
+    warnings,
     environmentCount,
     rowChipsKey,
     rowChips,

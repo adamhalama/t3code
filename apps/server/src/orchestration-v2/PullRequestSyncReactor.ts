@@ -315,6 +315,35 @@ export function changeRequestsCreatedBy(input: string, output: string) {
   return created.size > creates ? [] : [...created.values()];
 }
 
+// fork: A push followed by a final, unconditional create is common when working
+// outside the thread's checkout. A link alone (or a skipped create after ||)
+// must never grant the thread permission to settle.
+function confirmsCreation(item: CommandExecution, created: ThreadPullRequestKey & { url: string }) {
+  if (item.status !== "completed" || item.outputIndicatesFailure || (item.exitCode ?? 0) !== 0)
+    return false;
+  const script = shellScript(item.input).trim();
+  if (shellSegments(script).length === 1) return true;
+  // Mask quoted arguments and heredoc bodies, but keep the separators: a
+  // fallback, pipeline or extra command could supply a different URL.
+  const code = shellCode(script).trim();
+  const commands = code
+    .split(/&&|[;\n]/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (commands[0] === "set -eu") commands.shift();
+  const [push, create] = commands;
+  if (commands.length !== 2 || !/^git push(?:[ \t]+[\w./:-]+)*$/u.test(push ?? "")) return false;
+  const match = /^gh pr create\s+(?:--repo|-R)\s+([\w.-]+\/[\w.-]+)(?=\s|$)(.*)$/u.exec(
+    create ?? "",
+  );
+  if (!match || match[1]?.toLowerCase() !== created.repository.toLowerCase()) return false;
+  const args = match[2] ?? "";
+  if (/[;&|`$()>\\]/u.test(args) || /\s(?:--dry-run|--web|-w|--repo|-R)\b/u.test(args))
+    return false;
+  const urls = Array.from((item.output ?? "").matchAll(URL_LINE));
+  return urls.length === 1 && urls[0]?.[1] === created.url;
+}
+
 const isPullRequestProviderError = Schema.is(PullRequestProviderError);
 
 type SnapshotFields = Omit<ThreadPullRequestSnapshot, "syncedAt">;
@@ -936,6 +965,10 @@ export const make = Effect.gen(function* () {
               source: "created",
             })
             .pipe(
+              Effect.provideService(
+                Orchestrator.CreatedPullRequest,
+                confirmsCreation(item, created),
+              ),
               Effect.catchCause(
                 logSkipped("linking a pull request a command created failed", { threadId }),
               ),

@@ -1,19 +1,31 @@
+import { belongsInWorking } from "@t3tools/client-runtime/state/thread-list";
+import {
+  useMoveRunningPersonalToWorking,
+  useMoveRunningPlannersToWorking,
+} from "../../hooks/useMoveRunningPlannersToWorking";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useState } from "react";
-import { useAtomValue } from "@effect/atom-react";
-import { T, useGT, Var } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   captainBinding,
+  handOffCaptain,
+  representsCaptain,
   captainRoster,
   PILOT_OFF,
   type CaptainPilot,
 } from "@t3tools/contracts/threadTags";
 import {
+  captainWorkLabel,
+  settledPlannerTitle,
   captainPlacement,
   MISSING_VIEW,
   QUIET_VIEW,
 } from "@t3tools/client-runtime/state/captainPlacement";
-import { environmentThreadShells } from "~/state/threads";
-import { useProjects } from "~/state/entities";
+import { useHiddenThreadKeys, useProjects, useVisibleThreadShells } from "~/state/entities";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { useEnvironmentScope } from "../../state/session";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -42,15 +54,24 @@ export function CaptainSettings() {
   );
 }
 
-function CaptainControls({ environment }: { environment: string }) {
+function CaptainControls({ environment }: { environment: EnvironmentId }) {
   const gt = useGT();
   const p = useScopedSettings((s) => s.captainPilot) ?? PILOT_OFF;
+  const m = useMessages();
+  const monitor = useScopedSettings((s) => s.captainMonitor);
+  const writable = useEnvironmentScope(environment, AuthAccessWriteScope);
+  const settled = useScopedSettings((s) => s.settledCaptains);
+  const summaries = new Map(settled?.map((row) => [row.captain, row]));
   const update = useUpdateScopedSettings();
   const set = (change: Partial<CaptainPilot>) => update({ captainPilot: { ...p, ...change } });
+  const [handoff, chooseHandoff] = useState<{ from: string; to: string }>();
   const [name, setName] = useState("");
   const [id, select] = useState("");
   const projects = useProjects().filter((t) => t.environmentId === environment);
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom).filter(
+  const auditProjects = projects.filter((project) => !project.archivedAt && !project.isScratch);
+  const auditProject = auditProjects.find((project) => project.id === monitor?.auditProject);
+  const hidden = useHiddenThreadKeys();
+  const threads = useVisibleThreadShells().filter(
     (t) =>
       t.environmentId === environment &&
       !t.archivedAt &&
@@ -63,13 +84,17 @@ function CaptainControls({ environment }: { environment: string }) {
       !t.settledAt &&
       !t.source.captainId &&
       !t.source.linkedCaptain &&
-      !p.roster.some((c) => c.captain === t.id),
+      !p.roster.some((c) => representsCaptain(c, t.id)),
   );
   const picked = options.find((t) => t.id === id);
   const valid =
     /^[a-z0-9][a-z0-9_-]{0,47}$/.test(name) &&
-    !p.roster.some((c) => c.name === name) &&
-    p.roster.length < 100;
+    !p.roster.some((c) => c.name === name || c.predecessors?.some((prior) => prior.name === name));
+  const [moveRunningPersonalToWorking] = useMoveRunningPersonalToWorking();
+  const [moveRunningPlannersToWorking] = useMoveRunningPlannersToWorking();
+  const workingShelfEnabled = useClientSettings(
+    (s) => s.sidebarWorkingShelfEnabled && !s.boringSidebarEnabled,
+  );
   const preview = threads.flatMap((t) => {
     const binding = captainBinding(p, t.source);
     const linked = t.source.linkedCaptain;
@@ -83,11 +108,11 @@ function CaptainControls({ environment }: { environment: string }) {
           !c.settledAt &&
           c.source.status !== "failed",
       );
-    if (!linked && !healthy && !p.focus) return [];
+    if (!linked && !healthy && !p.focus && t.source.createdBy !== "user") return [];
     const followUp = p.followUps?.find(
       (item) => item.thread === t.id && item.run === t.source.latestRunId,
     )?.action;
-    const placement = captainPlacement({
+    const candidate = {
       ...t,
       followUp,
       isCaptain: t.id === binding?.captain,
@@ -99,7 +124,8 @@ function CaptainControls({ environment }: { environment: string }) {
           : binding || t.source.captainId || t.source.tags?.some((tag) => tag.startsWith("owner:"))
             ? MISSING_VIEW
             : QUIET_VIEW),
-    });
+    };
+    const placement = captainPlacement(candidate);
     return [
       {
         ...placement,
@@ -110,6 +136,12 @@ function CaptainControls({ environment }: { environment: string }) {
         title: t.title,
         pinned: !!t.pinnedAt,
         snoozed: !!t.snoozedUntil,
+        working:
+          workingShelfEnabled &&
+          belongsInWorking(candidate, {
+            moveRunningPersonalToWorking,
+            moveRunningPlannersToWorking,
+          }),
         running: !!t.source.activeRunId,
         finished: !!t.source.captainId && captainRoster(t.source.tags ?? []).finished,
       },
@@ -120,7 +152,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "automatic",
       gt`Automatic captains`,
-      gt`Register a local planner when it launches a worker with a task. Workers report by mailbox across projects on this machine. Turning this off stops new registrations and keeps existing ownership.`,
+      gt`Register a planner on its first $planner or /planner message or when it launches a worker. Existing ownership stays in place when turned off.`,
     ],
     [
       "explicitReview",
@@ -130,7 +162,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "focus",
       gt`Fold quiet unassigned threads`,
-      gt`Include older chats in the expandable quiet shelf. Pin any thread to keep it visible. No ownership or settlement changes.`,
+      gt`Fold unassigned agent work. Threads you started stay visible. This does not assign ownership or settle anything.`,
     ],
     [
       "focusLinked",
@@ -150,7 +182,7 @@ function CaptainControls({ environment }: { environment: string }) {
     [
       "sidebar",
       gt`Attention sidebar`,
-      gt`Separate quiet planners from the work they manage. Turn this off to see all threads in their usual sections.`,
+      gt`Keep planners visible above the work they manage. To fold running planners, go to General → Sidebar.`,
     ],
     [
       "settlement",
@@ -182,22 +214,93 @@ function CaptainControls({ environment }: { environment: string }) {
         description={gt`Use a unique lowercase name. Names stay tied to one thread even after removal. Edit the roster while off or observing.`}
       >
         <div className="mt-2 flex flex-col gap-2 text-sm">
-          {p.roster.map((c) => (
-            <div key={c.captain} className="flex items-center gap-3">
-              <strong>{c.name}</strong>
-              {c.automatic && <span>{gt`Automatic`}</span>}
-              <span className="truncate">
-                {threads.find((t) => t.id === c.captain)?.title ?? gt`Unavailable`}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="ms-auto"
-                disabled={active}
-                onClick={() => set({ roster: p.roster.filter((r) => r !== c) })}
-              >{gt`Remove`}</Button>
-            </div>
-          ))}
+          {p.roster.map((c) => {
+            const summary = active && p.mailbox ? summaries.get(c.captain) : undefined;
+            const warning = summary && captainWorkLabel(summary, m);
+            if (summary && !warning) return null;
+            const title = summary
+              ? settledPlannerTitle(summary, environment, hidden)
+              : threads.find((t) => t.id === c.captain)?.title;
+            const choices = active
+              ? p.roster.filter(
+                  (r) =>
+                    r.project === c.project &&
+                    r !== c &&
+                    !summaries.has(r.captain) &&
+                    threads.some(
+                      (t) =>
+                        t.id === r.captain &&
+                        t.projectId === r.project &&
+                        !t.settledAt &&
+                        !t.source.linkOrigin &&
+                        !t.source.captainId &&
+                        !t.source.linkedCaptain &&
+                        !t.source.lineage.workflowStep &&
+                        t.source.status !== "failed",
+                    ),
+                )
+              : [];
+            const selected =
+              handoff?.from === c.captain
+                ? choices.find((r) => r.captain === handoff.to)
+                : undefined;
+            return (
+              <div key={c.captain} className="flex flex-wrap items-center gap-3">
+                <strong>{c.name}</strong>
+                {c.predecessors?.length ? (
+                  <span className="max-h-20 max-w-full overflow-y-auto wrap-anywhere text-muted-foreground">
+                    <T>
+                      Inherits <Var>{c.predecessors.map((old) => old.name).join(", ")}</Var>
+                    </T>
+                  </span>
+                ) : null}
+                {c.automatic && <span>{gt`Automatic`}</span>}
+                <span className="truncate">{title || gt`Unavailable`}</span>
+                {warning && (
+                  <span className="basis-full text-warning-foreground">
+                    {gt`Settled`} · {warning}.{" "}
+                    {title && gt`Hand off or reopen the planner to finish this work.`}
+                  </span>
+                )}
+                {choices.length > 0 && (
+                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                    <select
+                      aria-label={gt`Successor for ${c.name}`}
+                      className="max-w-full rounded border bg-background px-1 text-xs"
+                      value={selected?.captain ?? ""}
+                      onChange={(event) =>
+                        chooseHandoff({ from: c.captain, to: event.target.value })
+                      }
+                    >
+                      <option value="">{gt`Hand off to…`}</option>
+                      {choices.map((r) => (
+                        <option key={r.captain} value={r.captain}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                    {selected && (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const next = handOffCaptain(p, c.captain, selected.captain);
+                          if (next) set({ roster: next.roster });
+                          chooseHandoff(undefined);
+                        }}
+                      >{gt`Transfer workers and mail`}</Button>
+                    )}
+                  </div>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="ms-auto"
+                  disabled={active || !!c.predecessors?.length}
+                  onClick={() => set({ roster: p.roster.filter((r) => r !== c) })}
+                >{gt`Remove`}</Button>
+              </div>
+            );
+          })}
           {!active && (
             <div className="flex flex-wrap gap-2">
               <input
@@ -250,9 +353,13 @@ function CaptainControls({ environment }: { environment: string }) {
             <T>
               <Var>{preview.filter((t) => t.section === "managed" && t.planner).length}</Var>{" "}
               planners ·{" "}
-              <Var>{preview.filter((t) => t.section === "managed" && !t.planner).length}</Var> quiet
-              · <Var>{preview.filter((t) => t.section !== "managed").length}</Var> to inspect ·{" "}
-              <Var>{preview.filter((t) => t.finished).length}</Var> signed off
+              <Var>{preview.filter((t) => t.section === "managed" && !t.planner).length}</Var>{" "}
+              managed · <Var>{preview.filter((t) => t.section === "unassigned").length}</Var>{" "}
+              unassigned ·{" "}
+              <Var>
+                {preview.filter((t) => t.section === "attention" || t.section === "inspect").length}
+              </Var>{" "}
+              to inspect · <Var>{preview.filter((t) => t.finished).length}</Var> signed off
             </T>
           </div>
           <details className="mt-2 text-sm">
@@ -268,14 +375,18 @@ function CaptainControls({ environment }: { environment: string }) {
                         ? gt`Snoozed`
                         : row.section === "attention"
                           ? gt`Needs you`
-                          : row.running
+                          : row.working
                             ? gt`Working`
                             : row.section === "inspect"
                               ? gt`Inspect`
-                              : row.planner
-                                ? gt`Planners`
-                                : gt`Quiet`}{" "}
-                    · {row.reason}
+                              : row.section === "personal"
+                                ? gt({ context: "sidebar section" })`Your threads`
+                                : row.planner
+                                  ? gt`Planners`
+                                  : row.section === "unassigned"
+                                    ? gt({ context: "sidebar section" })`Unassigned`
+                                    : gt({ context: "sidebar section" })`Agent-managed`}
+                    {row.section === "unassigned" ? null : <> · {row.reason}</>}
                   </span>
                   {row.run && !row.running && (
                     <select
@@ -334,6 +445,68 @@ function CaptainControls({ environment }: { environment: string }) {
           }
         />
       ))}
+      {monitor && (
+        <>
+          <SettingsRow
+            serverScoped
+            settingKeys={["captainMonitor"]}
+            title={gt`Hourly captain checks`}
+            description={
+              active && p.mailbox
+                ? gt`Check results, reminders and ownership without reading conversations or changing threads.`
+                : gt`Checks pause unless Active mode and Peer mailbox are both on.`
+            }
+            control={
+              <Switch
+                aria-label={gt`Hourly captain checks`}
+                checked={monitor.enabled}
+                disabled={!writable || (!monitor.enabled && (!active || !p.mailbox))}
+                onCheckedChange={(enabled) => update({ captainMonitor: { ...monitor, enabled } })}
+              />
+            }
+          />
+          <SettingsRow
+            serverScoped
+            settingKeys={["captainMonitor"]}
+            title={gt`Weekly captain audit`}
+            description={gt`Choose a project on one machine. Every Monday at 09:00 on that machine, Codex reviews diagnostics and posts a new report in Your threads. Requires hourly checks.`}
+            control={
+              <div className="max-w-48">
+                <Select
+                  value={monitor.auditProject ?? ""}
+                  disabled={
+                    !writable ||
+                    (!monitor.auditProject && (!monitor.enabled || !active || !p.mailbox))
+                  }
+                  onValueChange={(value) => {
+                    if (value !== null)
+                      update({
+                        captainMonitor: {
+                          enabled: monitor.enabled,
+                          ...(value ? { auditProject: value } : {}),
+                        },
+                      });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Weekly captain audit`}>
+                    <SelectValue>
+                      {monitor.auditProject ? (auditProject?.title ?? gt`Unavailable`) : gt`Off`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="">{gt`Off`}</SelectItem>
+                    {auditProjects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.title}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
+        </>
+      )}
     </>
   );
 }

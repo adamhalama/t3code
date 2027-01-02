@@ -4275,6 +4275,16 @@ const make = Effect.gen(function* () {
         )
           return yield* failure("capability_denied", "A live link and mailbox are required.");
         const cursor = input.cursor ?? 0;
+        // fork: include worker state even when there are no terminal runs.
+        const captainWorkers = threadManagement.getLinkedCaptainWorkers
+          ? yield* threadManagement
+              .getLinkedCaptainWorkers(scope.client.sessionId, input.captainResultsFor, cursor)
+              .pipe(
+                Effect.mapError(() =>
+                  failure("orchestration_error", "Could not read linked workers."),
+                ),
+              )
+          : [];
         const captainResults = yield* threadManagement
           .getLinkedCaptainResults(scope.client.sessionId, input.captainResultsFor, cursor)
           .pipe(
@@ -4285,8 +4295,10 @@ const make = Effect.gen(function* () {
           currentThreadId: null,
           threads: [],
           captainResults,
-          nextCursor: captainResults.length === 100 ? cursor + 100 : null,
-          total: cursor + captainResults.length,
+          captainWorkers,
+          nextCursor:
+            captainResults.length === 100 || captainWorkers.length === 100 ? cursor + 100 : null,
+          total: cursor + Math.max(captainResults.length, captainWorkers.length),
         };
       }
       const projectId = input.allProjects
@@ -4639,20 +4651,14 @@ const make = Effect.gen(function* () {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
-      yield* assertSendableThread(target.thread, parent?.thread.id, scope.client);
+      yield* assertSendableThread(
+        target.thread,
+        parent?.thread.id,
+        scope.client,
+        scope.captainConfig,
+      );
 
       const mode = input.mode ?? (input.ifIdleRunId === undefined ? "auto" : "queue");
-      const enrolled = activeBinding(scope.captainConfig, target.thread);
-      if (
-        enrolled &&
-        scope.captainConfig?.mailbox &&
-        (scope.thread || scope.client?.linked) &&
-        (enrolled.captain === target.thread.id || enrolled.captain !== parent?.thread.id)
-      )
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Use the captain mailbox. Direct interruption refused.",
-        });
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,

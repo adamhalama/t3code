@@ -53,6 +53,7 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
+import { RunningPlannersSetting } from "./settings/RunningPlannersSetting";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
@@ -1811,7 +1812,10 @@ describe("captain attention sidebar", () => {
     for (const key of [
       "t3code:sidebar:collapsed-groups",
       "t3code:sidebar:planners-expanded",
+      "t3code:sidebar:move-running-planners",
+      "t3code:sidebar:move-running-personal",
       "t3code:sidebar:managed-expanded",
+      "t3code:sidebar:unassigned-expanded",
       "t3code:sidebar:working-expanded",
       "t3code:sidebar:snoozed-expanded",
       "t3code:sidebar:settled-expanded",
@@ -1825,6 +1829,14 @@ describe("captain attention sidebar", () => {
       window.localStorage.removeItem(key);
     }
 
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    window.localStorage.setItem("t3code:sidebar:planners-expanded", "false");
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     const proj = project("t3code");
     const sharedGroup = { id: "captain-group", name: "Captain Group" };
     const taggedThread = (
@@ -1866,7 +1878,32 @@ describe("captain attention sidebar", () => {
     const managedTwo = taggedThread("managed-2", "Quiet worker thread", ["owner:coder"]);
 
     vi.mocked(useProjects).mockReturnValue([proj]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([
+    const runningPlanner = {
+      ...taggedThread("running-captain", "Running planner", [], {
+        runtime: {
+          status: "running",
+          activeRunId: RunId.make("planner-run"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "codex",
+          lastError: null,
+          updatedAt: "2026-06-20T00:05:00.000Z",
+        },
+      }),
+      isCaptain: true,
+    };
+    const mine = {
+      ...taggedThread("my-chat", "My own conversation", [], { group: sharedGroup }),
+      captainView: "Unassigned",
+    };
+    const audit = taggedThread("captain-audit:2026-12-28", "Captain audit report", []);
+    const newAudit = {
+      ...audit,
+      source: { ...audit.source, createdBy: "system" as const, creationSource: "server" as const },
+      captainView: "Unassigned",
+      lastVisitedAt: null,
+    };
+    const fixtures = [
+      mine,
       needsApproval,
       needsReview,
       inspectUnassigned,
@@ -1878,7 +1915,8 @@ describe("captain attention sidebar", () => {
       managedOne,
       managedTwo,
       pinned,
-    ]);
+    ];
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, runningPlanner, newAudit]);
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
@@ -1890,23 +1928,91 @@ describe("captain attention sidebar", () => {
       routeThreadRef: null,
     });
 
-    await using screen = await render(
+    const ui = () => (
       <SidebarProvider>
         <div className="flex w-64 min-w-0 flex-col overflow-hidden">
           <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
         </div>
-      </SidebarProvider>,
+        <div className="min-w-0 flex-1 p-3">
+          <RunningPlannersSetting />
+        </div>
+      </SidebarProvider>
     );
+    await using screen = await render(ui());
 
     // Needs you and Inspect headings are visible with counts; Agent-managed is collapsed by default.
     await expect.element(screen.getByText("Needs you")).toBeVisible();
     await expect.element(screen.getByText("Inspect")).toBeVisible();
-    const planners = screen.getByTestId("sidebar-planners-shelf-toggle");
-    await expect.element(planners).toHaveAttribute("aria-expanded", "false");
-    expect(planners.element().textContent).toContain("Planners");
-    await planners.click();
+    await expect.element(screen.getByTestId("sidebar-planners-header")).toBeVisible();
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-planners-shelf-toggle"]'),
+    ).toBeNull();
     await expect.element(screen.getByText("Quiet planner")).toBeVisible();
-    await planners.click();
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    const mineToggle = screen.getByRole("switch", { name: "Move my running threads to Working" });
+    await expect.element(screen.getByTestId("sidebar-personal-header")).toBeVisible();
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
+    await expect.element(screen.getByText("New audit")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^New audit, Captain audit report/ }))
+      .toBeVisible();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...fixtures,
+      runningPlanner,
+      { ...newAudit, lastVisitedAt: "2026-12-28T10:01:00Z" },
+    ]);
+    await screen.rerender(ui());
+    await expect.element(screen.getByText("New audit")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Captain audit report")).toBeVisible();
+    await expect.element(mineToggle).toHaveAttribute("aria-checked", "false");
+    await mineToggle.click();
+    await expect.element(mineToggle).toHaveAttribute("aria-checked", "true");
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
+    const toggle = screen.getByRole("switch", { name: "Move running planners to Working" });
+    await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+    await toggle.click();
+    await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+    await expect.element(screen.getByText("Running planner")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Quiet planner")).toBeVisible();
+    const workingHeader = screen.getByTestId("sidebar-working-header");
+    await expect.element(workingHeader).toBeVisible();
+    await toggle.click();
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    await toggle.click();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...fixtures,
+      {
+        ...runningPlanner,
+        hasPendingUserInput: true,
+      },
+    ]);
+    await screen.rerender(ui());
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    expect(
+      screen.container
+        .querySelector(
+          '[data-thread-item$="running-captain"] [data-testid="sidebar-captain-reason"]',
+        )
+        ?.textContent?.trim(),
+    ).toBe("Unblock");
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...fixtures,
+      {
+        ...runningPlanner,
+        runtime: null,
+        latestRun: {
+          runId: RunId.make("planner-run"),
+          status: "completed",
+          requestedAt: "2026-06-20T00:00:00.000Z",
+          startedAt: "2026-06-20T00:00:00.000Z",
+          completedAt: "2026-06-20T00:06:00.000Z",
+          assistantMessageId: null,
+        },
+      },
+    ]);
+    await screen.rerender(ui());
+    await expect.element(screen.getByText("Running planner")).toBeVisible();
+    expect(screen.getByTestId("sidebar-planners-header").element().textContent).toContain("2");
     const managedToggle = screen.getByTestId("sidebar-managed-shelf-toggle");
     await expect.element(managedToggle).toHaveAttribute("aria-expanded", "false");
     expect(managedToggle.element().textContent).toContain("Agent-managed");
@@ -1935,6 +2041,58 @@ describe("captain attention sidebar", () => {
     await expect.element(screen.getByText("Quiet worker thread")).toBeVisible();
     expect(reasonText("managed-2")).toBe("coder");
 
+    // Working takes running agents out of this shelf, so its heading carries the live dot.
+    const liveWorker = {
+      ...taggedThread("live-worker", "Busy worker thread", ["owner:coder"]),
+      runtime: runningPlanner.runtime,
+    };
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, liveWorker]);
+    await screen.rerender(ui());
+    await expect.element(workingHeader).toBeVisible();
+    expect(workingHeader.element().querySelector('[data-activity="live"]')).not.toBeNull();
+    const activityOf = (id: string) =>
+      screen.container
+        .querySelector(`[data-thread-item$="${id}"] [data-activity]`)
+        ?.getAttribute("data-activity");
+    expect(activityOf("managed-2")).toBe("idle");
+    // With Working off they stay, and an unowned row spends its width on the title.
+    const unowned = {
+      ...liveWorker,
+      id: ThreadId.make("unowned-worker"),
+      title: "Unowned worker thread",
+      captainView: "Unassigned",
+      source: { ...liveWorker.source, createdBy: "agent" as const, tags: [] },
+    };
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+    vi.mocked(useQuietThreadShells).mockReturnValue([...fixtures, liveWorker, unowned]);
+    await screen.rerender(ui());
+    await expect
+      .element(screen.getByRole("button", { name: /^Busy worker thread, Running, coder/ }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^Quiet worker thread, Idle, coder/ }))
+      .toBeVisible();
+    expect(activityOf("live-worker")).toBe("live");
+    expect(reasonText("live-worker")).toBe("coder");
+    const unassignedToggle = screen.getByTestId("sidebar-unassigned-shelf-toggle");
+    await expect.element(unassignedToggle).toHaveAttribute("aria-expanded", "false");
+    expect(unassignedToggle.element().textContent).toContain("Unassigned");
+    expect(unassignedToggle.element().textContent).toContain("1");
+    expect(unassignedToggle.element().querySelector('[data-activity="live"]')).not.toBeNull();
+    expect(managedToggle.element().textContent).toContain("3");
+    expect(activityOf("unowned-worker")).toBeUndefined();
+    await userEvent.click(unassignedToggle);
+    await expect.element(managedToggle).toHaveAttribute("aria-expanded", "true");
+    expect(activityOf("unowned-worker")).toBe("live");
+    await expect
+      .element(screen.getByRole("button", { name: /^Unowned worker thread, Running, Unassigned/ }))
+      .toBeVisible();
+    expect(reasonText("unowned-worker")).toBeUndefined();
+    expect(managedToggle.element().querySelector('[data-activity="live"]')).not.toBeNull();
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    vi.mocked(useQuietThreadShells).mockReturnValue(fixtures);
+    await screen.rerender(ui());
+
     const managedGroupHeading = screen.container.querySelector<HTMLButtonElement>(
       'button[data-sidebar-row="group:managed:captain-group"]',
     )!;
@@ -1948,6 +2106,13 @@ describe("captain attention sidebar", () => {
     )!;
     await userEvent.click(pinnedHeading);
     await expect.element(pinnedHeading).toHaveAttribute("aria-expanded", "false");
+    for (const section of ["personal", "planners"]) {
+      const heading = screen.container.querySelector(
+        `button[data-sidebar-row="group:${section}:captain-group"]`,
+      );
+      expect(heading?.getAttribute("aria-expanded")).toBe("true");
+    }
+    await expect.element(screen.getByText("My own conversation")).toBeVisible();
     expect(activeGroupHeading.getAttribute("aria-expanded")).toBe("true");
     await expect.element(screen.getByText("Action tagged thread")).toBeVisible();
   });

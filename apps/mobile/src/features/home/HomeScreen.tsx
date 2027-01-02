@@ -1,4 +1,14 @@
 import {
+  captainHealthPanel,
+  captainHealthRows,
+  plannerWarnings,
+} from "@t3tools/client-runtime/state/captainPlacement";
+// fork: outstanding planner work stays visible even when the settled shelf is collapsed.
+import { CaptainHealth } from "./CaptainHealth";
+import { environmentThreadShells } from "../../state/threads";
+import { useServerConfigs } from "../../state/entities";
+import { AppText } from "../../components/ui/AppText";
+import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
 } from "@t3tools/client-runtime/state/thread-groups";
@@ -43,6 +53,7 @@ import {
 } from "react";
 import {
   Platform,
+  Pressable,
   ScrollView,
   useWindowDimensions,
   View,
@@ -105,7 +116,7 @@ import {
   ThreadListSettledShelfHeader,
   ThreadListShowMoreRow,
   ThreadListSnoozedShelfHeader,
-  ThreadListManagedShelfHeader,
+  ThreadListWorkerShelfHeader,
   ThreadListWorkingShelfHeader,
 } from "../threads/thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
@@ -480,6 +491,8 @@ export function HomeScreen(props: HomeScreenProps) {
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
+    moveRunningPersonalToWorking,
+    moveRunningPlannersToWorking,
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
@@ -548,14 +561,17 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const [managedExpanded, setManagedExpanded] = useState(false);
+  const [unassignedExpanded, setUnassignedExpanded] = useState(false);
   const {
     layout: threadListLayout,
     items: threadListItems,
     contentOnlyThreadKeys,
+    olderSettledScopes,
     olderSettledShelf,
     olderSettledFailed,
   } = useThreadList({
     managedExpanded,
+    unassignedExpanded,
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -575,6 +591,8 @@ export function HomeScreen(props: HomeScreenProps) {
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled,
+    moveRunningPersonalToWorking,
+    moveRunningPlannersToWorking,
     workingShelfExpanded,
     projectFolders,
     snoozedShelfExpanded,
@@ -627,7 +645,24 @@ export function HomeScreen(props: HomeScreenProps) {
     onBeforeEnterSelection: () => openSwipeableRef.current?.close(),
   });
   const homeListItems = insertThreadListShelfSpacer(threadListItems);
+  const configs = useServerConfigs();
+  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const warnings = hasSearchQuery ? [] : plannerWarnings(configs, m, olderSettledScopes, hidden);
+  const health = hasSearchQuery
+    ? []
+    : captainHealthRows(
+        configs,
+        Date.parse(now),
+        m,
+        olderSettledScopes,
+        hidden,
+        props.threads,
+        [...(threadListLayout.unassignedThreads ?? []), ...(threadListLayout.managedThreads ?? [])],
+        searchEnvironmentIds,
+      );
   const hasAnyThreads =
+    health.length > 0 ||
+    warnings.length > 0 ||
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListLayout.settledCount > 0 ||
@@ -643,7 +678,12 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0);
+  const listMounted =
+    hasAnyThreads &&
+    (Platform.OS !== "android" ||
+      threadListItems.length > 0 ||
+      warnings.length > 0 ||
+      health.length > 0);
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -791,13 +831,18 @@ export function HomeScreen(props: HomeScreenProps) {
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }
-    if (item.type === "list-managed-shelf") {
+    if (item.type === "list-worker-shelf") {
       return (
-        <ThreadListManagedShelfHeader
+        <ThreadListWorkerShelfHeader
+          kind={item.shelf}
+          activity={item.activity}
+          pane={sidebarSurface ? "sidebar" : "screen"}
           count={item.count}
           disabled={false}
           expanded={item.expanded}
-          onToggle={() => setManagedExpanded((v) => !v)}
+          onToggle={() =>
+            (item.shelf === "unassigned" ? setUnassignedExpanded : setManagedExpanded)((v) => !v)
+          }
         />
       );
     }
@@ -859,6 +904,7 @@ export function HomeScreen(props: HomeScreenProps) {
         fullSwipeWidth={fullSwipeWidth}
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
+        displaySection={item.item.displaySection}
         variant={item.item.variant}
         outline={item.item.outline}
         groupEnd={item.item.groupEnd}
@@ -1065,6 +1111,22 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      <CaptainHealth panel={captainHealthPanel(health, m)} onOpenThread={props.onOpenThread} />
+      {warnings.map((row) => (
+        <Pressable
+          key={row.key}
+          accessibilityRole="button"
+          onPress={() => props.onOpenThread(row)}
+          className="min-h-[44px] justify-center px-5 py-2 active:opacity-70"
+        >
+          <AppText textRole="label" numberOfLines={1} className="text-warning-foreground">
+            {row.title}
+          </AppText>
+          <AppText textRole="footnote" className="text-warning-foreground">
+            {row.detail}
+          </AppText>
+        </Pressable>
+      ))}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1134,7 +1196,12 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0) {
+  if (
+    Platform.OS === "android" &&
+    threadListItems.length === 0 &&
+    !warnings.length &&
+    !health.length
+  ) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">

@@ -1,3 +1,18 @@
+import {
+  monitorActive,
+  peerHealth,
+  placementReport,
+  sampleHealth,
+} from "./orchestration-v2/CaptainMonitor.ts";
+import type { CaptainHealth } from "@t3tools/contracts/threadTags";
+import { readCaptainWork, settledPlanners } from "./orchestration-v2/CaptainWork.ts";
+import * as DateTime from "effect/DateTime";
+import {
+  ACTIVE_CAPTAIN_LIMIT,
+  CaptainSlug,
+  hiddenThreadTags,
+  validActiveRosterChange,
+} from "@t3tools/contracts/threadTags";
 import * as Captain from "./orchestration-v2/CaptainPolicy.ts";
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -397,6 +412,20 @@ function applyProjectSettingsOverridesUpdate(
   };
 }
 
+// fork: only the server can stage a registration. It is separate from the live roster
+// so an interrupted save grants nothing, even to a version that ignores this field.
+const PendingPlanner = Schema.Struct({
+  commandId: Schema.NonEmptyString,
+  acceptedAt: Schema.NonEmptyString,
+  captain: Schema.NonEmptyString,
+  project: Schema.NonEmptyString,
+  name: CaptainSlug,
+});
+const isPendingPlanner = Schema.is(PendingPlanner);
+export type PlannerCommit = Pick<typeof PendingPlanner.Type, "commandId" | "acceptedAt"> & {
+  readonly commit: Effect.Effect<boolean>;
+};
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -407,12 +436,29 @@ export class ServerSettingsService extends Context.Service<
     /** The administrator's policy as clients see it; absent when unmanaged. */
     readonly managedPolicy?: ManagedPolicySummary | undefined;
     readonly captainDatabase?: string;
+    readonly healthMonitor?: {
+      readonly links: ReturnType<typeof peerHealth>;
+      readonly location: Effect.Effect<{ path: string; env: string }, ServerSettingsError>;
+      readonly collect: (
+        now: number,
+        settings: ServerSettings,
+      ) => Effect.Effect<
+        CaptainHealth,
+        ServerSettingsError | Effect.Error<ReturnType<typeof sampleHealth>>
+      >;
+      readonly publish: (
+        settings: ServerSettings,
+        health: CaptainHealth | undefined,
+      ) => Effect.Effect<void, ServerSettingsError>;
+    };
+    readonly refreshCaptainWork?: Effect.Effect<void>;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       guard?: (current: ServerSettings) => boolean,
+      planner?: PlannerCommit,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -474,13 +520,15 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     guard?: (current: ServerSettings) => boolean,
+    planner?: PlannerCommit,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* Ref.get(currentSettingsRef);
         if (guard && !guard(current)) return resolveTextGenerationProvider(current);
-        return yield* update(current).pipe(
-          Effect.flatMap(normalizeServerSettings),
+        const next = yield* update(current).pipe(Effect.flatMap(normalizeServerSettings));
+        if (planner && !(yield* planner.commit)) return resolveTextGenerationProvider(current);
+        return yield* Effect.succeed(next).pipe(
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
           Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
@@ -493,10 +541,11 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch, guard) =>
+    updateSettings: (patch, guard, planner) =>
       updateTestSettings(
         (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
         guard,
+        planner,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
@@ -891,6 +940,12 @@ function decodeSettingsFile(
     Exit.isSuccess(decoded) && failure === undefined ? decoded.value : unreadableSettings(managed);
   return {
     settings,
+    pendingPlanner:
+      Exit.isSuccess(parsed) &&
+      isPlainRecord(parsed.value) &&
+      isPendingPlanner(parsed.value.pendingPlanner)
+        ? parsed.value.pendingPlanner
+        : undefined,
     legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
     failure,
     skippedProviderInstances:
@@ -1053,6 +1108,7 @@ function fallbackTextGenerationProvider(
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "captainPilot",
+  "captainMonitor",
   "backgroundActivity",
   "automaticGitFetchInterval",
   "providerHealthRefreshInterval",
@@ -1181,7 +1237,7 @@ function foldLegacyProjectSettings(
 }
 
 const make = Effect.gen(function* () {
-  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const { settingsPath, environmentIdPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1205,8 +1261,39 @@ const make = Effect.gen(function* () {
   const watcherScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
+  // fork: publish counts through the existing settings stream, outside the persisted snapshot.
+  let settledCaptains: Effect.Success<ReturnType<typeof readCaptainWork>> = [];
+  let health: CaptainHealth | undefined;
+  const links = peerHealth();
+  const location = fs.readFileString(environmentIdPath).pipe(
+    Effect.map((id) => ({ env: id.trim(), path: settingsPath + ".health.sqlite" })),
+    Effect.mapError(
+      (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
+    ),
+  );
+  let published: { source: ServerSettings; value: ServerSettings } | undefined;
+  const withCaptainWork = (settings: ServerSettings): ServerSettings => {
+    if (published?.source === settings) return published.value;
+    const hidden = hiddenThreadTags(settings);
+    const value: ServerSettings = {
+      ...settings,
+      captainMonitor: settings.captainMonitor ?? { enabled: false },
+      ...(monitorActive(settings) && health ? { captainHealth: health } : {}),
+      ...(settings.captainPilot.mode === "active" &&
+      settings.captainPilot.mailbox &&
+      settledCaptains.length
+        ? {
+            settledCaptains: settledCaptains.map(({ tags, ...row }) =>
+              hidden?.some((tag) => tags?.includes(tag)) ? { ...row, title: "" } : row,
+            ),
+          }
+        : {}),
+    };
+    published = { source: settings, value };
+    return value;
+  };
   const emitChange = (settings: ServerSettings) =>
-    PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
+    PubSub.publish(changesPubSub, withCaptainWork(settings)).pipe(Effect.asVoid);
 
   const readConfigExists = fs.exists(settingsPath).pipe(
     Effect.mapError(
@@ -1241,6 +1328,7 @@ const make = Effect.gen(function* () {
     function* (
       settings: ServerSettings,
       skippedProviderInstances: SkippedProviderInstances = EMPTY_SKIPPED_PROVIDER_INSTANCES,
+      pendingPlanner?: typeof PendingPlanner.Type,
     ) {
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
       const sparseSettings =
@@ -1250,11 +1338,11 @@ const make = Effect.gen(function* () {
               ATOMIC_SETTINGS_KEYS.has(key),
             );
       const sparseSettingsJson =
-        skippedProviderInstances.ids.length === 0
+        skippedProviderInstances.ids.length === 0 && !pendingPlanner
           ? yield* encodeServerSettingsJson(sparseSettings)
           : yield* encodeUnknownJson(
               restoreSkippedProviderInstances(
-                yield* encodeSparseServerSettings(sparseSettings),
+                { ...(yield* encodeSparseServerSettings(sparseSettings)), pendingPlanner },
                 skippedProviderInstances,
               ),
             );
@@ -1324,6 +1412,22 @@ const make = Effect.gen(function* () {
     },
   );
 
+  let committingPlanner = false;
+  const checkMailbox = (pilot: ServerSettings["captainPilot"], validateOnly = false) =>
+    Effect.try({
+      try: () => {
+        const policy = Captain.live(pilot, settingsPath + ".captains.sqlite");
+        Captain.requirePolicy(policy, "Register a captain first.");
+        Captain.transaction(policy, () => undefined, validateOnly);
+      },
+      catch: (cause) =>
+        new ServerSettingsError({
+          settingsPath,
+          operation: "write-file",
+          cause: Captain.reason(cause),
+        }),
+    });
+
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
@@ -1339,6 +1443,27 @@ const make = Effect.gen(function* () {
       }
       settings = file.settings;
       skippedProviderInstances = file.skippedProviderInstances;
+      if (file.pendingPlanner && !file.failure) {
+        const { commandId, acceptedAt, ...binding } = file.pendingPlanner;
+        const receipts = yield* sql`SELECT 1 FROM orchestration_command_receipts
+          WHERE command_id = ${commandId} AND aggregate_kind = 'thread'
+            AND aggregate_id = ${binding.captain} AND accepted_at = ${acceptedAt}
+            AND command_type IN ('thread.create','message.dispatch') AND status = 'accepted'`.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError(
+            (cause) => new ServerSettingsError({ settingsPath, operation: "read-file", cause }),
+          ),
+        );
+        if (receipts.length) {
+          const pilot = settings.captainPilot;
+          settings = yield* normalizeServerSettings({
+            ...settings,
+            captainPilot: { ...pilot, roster: [...pilot.roster, { ...binding, automatic: true }] },
+          });
+          yield* checkMailbox(settings.captainPilot);
+        }
+        yield* writeSettingsAtomically(settings, skippedProviderInstances);
+      }
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
@@ -1769,6 +1894,7 @@ const make = Effect.gen(function* () {
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     guard?: (current: ServerSettings) => boolean,
+    planner?: PlannerCommit,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1784,6 +1910,41 @@ const make = Effect.gen(function* () {
           // Stored settings contain redaction markers in place of the credentials being compared.
           const snapshot = yield* getMaterializedSettings;
           if (!guard(snapshot)) return snapshot;
+        }
+        if (patch.captainFeedback) {
+          const snapshot = yield* getMaterializedSettings;
+          if (Object.keys(patch).length !== 1 || !monitorActive(snapshot))
+            return yield* new ServerSettingsError({
+              settingsPath,
+              operation: "write-file",
+              cause: "Monitoring is not active or the report is mixed with settings.",
+            });
+          const { path, env } = yield* location;
+          const count = yield* placementReport(
+            sql,
+            path,
+            env,
+            patch.captainFeedback,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.fail(
+                    new ServerSettingsError({
+                      settingsPath,
+                      operation: "write-file",
+                      cause: "Could not record placement.",
+                    }),
+                  ),
+            ),
+          );
+          if (health && count !== health.feedback) {
+            health = { ...health, feedback: count };
+            published = undefined;
+            yield* emitChange(snapshot);
+          }
+          return withCaptainWork(snapshot);
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
@@ -1823,39 +1984,63 @@ const make = Effect.gen(function* () {
           });
         }
         // fork: reject a recycled name or thread before enabling its routing. Always allow Off.
-        if (patch.captainPilot && vettedProviders.settings.captainPilot.mode === "active") {
+        if (patch.captainPilot) {
           const pilot = vettedProviders.settings.captainPilot;
-          if (
-            current.captainPilot.mode === "active" &&
-            current.captainPilot.roster.some(
-              (c) =>
-                !pilot.roster.some(
-                  (r) => r.captain === c.captain && r.name === c.name && r.project === c.project,
-                ),
-            )
-          )
+          if (!validActiveRosterChange(current.captainPilot, pilot))
             return yield* new ServerSettingsError({
               settingsPath,
               operation: "write-file",
-              cause: "Roster changed. Refresh or switch to Observe first.",
+              cause: "Roster changed. Refresh and keep transferred responsibilities together.",
             });
-          if (pilot.roster.length || !pilot.automatic || !pilot.mailbox)
-            yield* Effect.try({
-              try: () => {
-                const policy = Captain.live(
-                  vettedProviders.settings.captainPilot,
-                  settingsPath + ".captains.sqlite",
-                );
-                Captain.requirePolicy(policy, "Register a captain first.");
-                Captain.transaction(policy, () => undefined);
-              },
-              catch: (cause) =>
-                new ServerSettingsError({
-                  settingsPath,
-                  operation: "write-file",
-                  cause: Captain.reason(cause),
-                }),
+          // fork: count actual active slots under the same lock as registration.
+          const registered = new Set(current.captainPilot.roster.map((old) => old.captain));
+          if (
+            pilot.roster.length > ACTIVE_CAPTAIN_LIMIT &&
+            pilot.roster.some((row) => !registered.has(row.captain))
+          ) {
+            const settled = yield* settledPlanners(sql, pilot).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ServerSettingsError({ settingsPath, operation: "write-file", cause }),
+              ),
+            );
+            if (pilot.roster.length - settled.length > ACTIVE_CAPTAIN_LIMIT)
+              return yield* new ServerSettingsError({
+                settingsPath,
+                operation: "write-file",
+                cause: "Active captain roster is full.",
+              });
+          }
+          if (
+            pilot.mode === "active" &&
+            (pilot.roster.length || !pilot.automatic || !pilot.mailbox)
+          )
+            yield* checkMailbox(pilot, !!planner);
+          if (planner) {
+            yield* writeSettingsAtomically(current, skippedProviderInstances, {
+              ...pilot.roster.at(-1)!,
+              commandId: planner.commandId,
+              acceptedAt: planner.acceptedAt,
             });
+            // fork: a reply can be lost after commit. Use the same receipt check as startup
+            // and keep first-turn readers behind the write until the roster is ready.
+            return yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                committingPlanner = true;
+                yield* planner.commit;
+                yield* reloadSettings;
+                const resolved = yield* getMaterializedSettings;
+                yield* emitChange(resolved);
+                return withCaptainWork(resolved);
+              }).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    committingPlanner = false;
+                  }),
+                ),
+              ),
+            );
+          }
         }
         // After vetting, which can keep stored variables a policy hides from clients.
         const persisted = yield* persistSettingsSecrets(
@@ -1889,12 +2074,62 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
         yield* emitChange(resolved);
-        return resolved;
+        return withCaptainWork(resolved);
       }),
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+    writeSemaphore.withPermits(1)(
+      getMaterializedSettings.pipe(Effect.map(withCaptainWork), Effect.flatMap(use)),
+    );
+
+  const workSemaphore = yield* Semaphore.make(1);
+  const refreshCaptainWork = Effect.gen(function* () {
+    const settings = yield* getMaterializedSettings;
+    const pilot = settings.captainPilot;
+    const policy = pilot.mailbox
+      ? Captain.live(pilot, settingsPath + ".captains.sqlite")
+      : undefined;
+    if (!policy && !settledCaptains.length) return;
+    const next = policy
+      ? yield* readCaptainWork(
+          sql,
+          policy,
+          DateTime.toEpochMillis(yield* DateTime.now) / 1000,
+        ).pipe(
+          // Counts help with handoff, but a stale title can reveal a hidden or deleted thread.
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(
+                  "Could not verify planner visibility. Hiding cached titles.",
+                ).pipe(Effect.as(null)),
+          ),
+        )
+      : [];
+    if (Equal.equals(next, settledCaptains)) return;
+    yield* writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* getMaterializedSettings;
+        // A concurrent save invalidates the snapshot, never the need to redact.
+        const visible =
+          next !== null && Equal.equals(current.captainPilot, pilot)
+            ? next
+            : settledCaptains.map((row) => ({ ...row, title: "" }));
+        if (Equal.equals(visible, settledCaptains)) return;
+        settledCaptains = visible;
+        published = undefined;
+        yield* emitChange(current);
+      }),
+    );
+  }).pipe(
+    workSemaphore.withPermits(1),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.logWarning("Could not refresh settled captains. Keeping previous counts."),
+    ),
+  );
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
@@ -2047,11 +2282,48 @@ const make = Effect.gen(function* () {
 
   return {
     captainDatabase: settingsPath + ".captains.sqlite",
+    healthMonitor: {
+      links,
+      location,
+      collect: Effect.fn("Captain.collect")(function* (now: number, settings: ServerSettings) {
+        const { path, env } = yield* location;
+        return yield* sampleHealth(
+          sql,
+          path,
+          env,
+          settingsPath + ".captains.sqlite",
+          settings.captainPilot,
+          now,
+          links,
+          !!settings.captainMonitor?.auditProject,
+        );
+      }),
+      publish: (settings, next) =>
+        writeSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* getMaterializedSettings;
+            if (
+              !Equal.equals(settings.captainMonitor, current.captainMonitor) ||
+              monitorActive(current) !== monitorActive(settings)
+            )
+              return;
+            if (health === next) return;
+            health = next;
+            published = undefined;
+            yield* emitChange(current);
+          }),
+        ),
+    },
     managedPolicy,
     start,
     ready: Deferred.await(startedDeferred),
-    getSettings: getMaterializedSettings,
-    updateSettings: (patch, guard) =>
+    refreshCaptainWork,
+    getSettings: Effect.suspend(() =>
+      committingPlanner
+        ? writeSemaphore.withPermits(1)(getMaterializedSettings)
+        : getMaterializedSettings,
+    ).pipe(Effect.map(withCaptainWork)),
+    updateSettings: (patch, guard, planner) =>
       updateAndPersistSettings(
         patch,
         (current) =>
@@ -2059,6 +2331,7 @@ const make = Effect.gen(function* () {
             Effect.as(applyServerSettingsPatch(current, patch)),
           ),
         guard,
+        planner,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>

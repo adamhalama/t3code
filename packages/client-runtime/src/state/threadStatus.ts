@@ -142,3 +142,46 @@ export function shouldRecedeThreadListRow(input: {
   }
   return false;
 }
+
+// fork: worker activity is independent of sidebar placement.
+export type AgentActivity = "running" | "starting" | "queued" | "waiting" | "idle";
+
+/**
+ * What an agent is doing right now. Only a run the client can still see counts as live: background
+ * monitoring, a queued turn, or work on another machine is waiting. Null when the connection to a
+ * busy agent is down, because its last known state may be stale.
+ */
+export function resolveAgentActivity(thread: ThreadListStatusInput): AgentActivity | null {
+  switch (resolveThreadListStatus(thread)) {
+    case "connecting":
+    case "reconnecting":
+    case "offline":
+      return null;
+    case "preparing":
+      return "starting";
+    case "working":
+      switch (thread.runtime?.status) {
+        case "running":
+        case "starting":
+        case "queued":
+          return thread.runtime.status;
+        default:
+          return "waiting";
+      }
+    case "ready":
+    case "failed":
+    case "limited":
+      return "idle";
+    default:
+      return "waiting";
+  }
+}
+
+export function isAgentLive(activity: AgentActivity | null): boolean {
+  return activity === "running" || activity === "starting";
+}
+
+/** Whether a shelf heading should point at this row. Threads without captain views keep native headings. */
+export function isLiveAgent(thread: EnvironmentThreadShell): boolean {
+  return thread.captainView !== undefined && isAgentLive(resolveAgentActivity(thread));
+}

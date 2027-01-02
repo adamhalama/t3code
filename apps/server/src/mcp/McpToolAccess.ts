@@ -1,3 +1,4 @@
+import { WriteSnapshot } from "../orchestration-v2/CaptainPolicy.ts";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 
@@ -277,6 +278,7 @@ export const writesThreads = <P, A, E, R>(
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         return yield* handle(params).pipe(
+          Effect.provideService(WriteSnapshot, { pilot: caller.scope.captainConfig }),
           Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>

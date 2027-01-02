@@ -556,6 +556,18 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/general",
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
+  {
+    id: "running-personal",
+    title: msg("Move my running threads to Working"),
+    to: "/settings/general",
+    searchTerms: [msg("personal threads sidebar hide fold busy")],
+  },
+  {
+    id: "running-planners",
+    title: msg("Move running planners to Working"),
+    to: "/settings/general",
+    searchTerms: [msg("captain attention sidebar hide fold busy planners")],
+  },
   // fork: Ctrl+Tab recent thread switcher
   {
     id: "recent-threads-timeout",

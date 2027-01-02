@@ -1122,7 +1122,14 @@ it.effect(
         clientRequestId: "same",
         notifyOnCompletion: true,
       };
-      const result = yield* call("t3_thread_launch", task);
+      const self = { environmentId, threadId: callerThread.id, title: "Caller" };
+      yield* call("t3_thread_launch", {
+        ...base,
+        message: "other sender",
+        delegatedFrom: { ...self, threadId: ThreadId.make("another") },
+      });
+      expect((yield* settings.getSettings).captainPilot.roster).toEqual([]);
+      const result = yield* call("t3_thread_launch", { ...task, delegatedFrom: self });
       expect(result.at(-1)?.result).toMatchObject({
         delivery: expect.stringContaining("t3_captain_mail"),
       });
@@ -1133,6 +1140,7 @@ it.effect(
         { captain: callerThread.id, project: callerThread.projectId, automatic: true },
       ]);
       expect(launched.map((l) => l.captain)).toEqual([
+        undefined,
         undefined,
         undefined,
         roster[0]!.name,

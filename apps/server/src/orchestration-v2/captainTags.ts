@@ -153,9 +153,18 @@ export function finishedImplementation(
       merged = pr.state === "merged";
     }
   }
+  // A personal thread can implement work in another checkout. Its starting
+  // branch does not describe that work. Keep branch protection for managed
+  // workers and dedicated worktrees, which may have their own unfinished work.
   if (
     t.branch &&
-    !links.some((l) => l.createdInThreadId === t.id && l.snapshot?.headBranch === t.branch)
+    (t.createdBy !== "user" || t.worktreePath !== null || t.captainId || t.linkedCaptain) &&
+    !links.some(
+      (l) =>
+        l.source === "created" &&
+        l.createdInThreadId === t.id &&
+        l.snapshot?.headBranch === t.branch,
+    )
   )
     return false;
   for (const ref of [t.branchPullRequest, t.linkedPullRequest]) {

@@ -3440,7 +3440,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         assert.deepEqual(yield* store.getLinkedCaptainResults!("paired", "other-machine", 0), []);
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
-  it.effect("keeps personal threads active when a stale automatic settlement arrives", () =>
+  const checkPersonalSettlement = (mode: "active" | "off") =>
     Effect.gen(function* () {
       const settings = yield* ServerSettings.ServerSettingsService;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -3465,7 +3465,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
-        branch: null,
+        branch: "main",
         worktreePath: null,
       });
       const snapshotAt = (yield* orchestrator.getThreadProjection(threadId)).thread.updatedAt;
@@ -3535,13 +3535,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const planner = { name: "build", project: projectId, captain: threadId };
       yield* settings.updateSettings({ captainPilot: { ...pilot, roster: [planner] } });
       yield* attempt("planner").pipe(Effect.flip);
-      yield* settings.updateSettings({ captainPilot: { ...pilot, mode: "off" } });
-      yield* attempt("personal-off");
+      yield* settings.updateSettings({ captainPilot: { ...pilot, mode } });
+      yield* attempt("confirmed-other-checkout");
       assert.equal(
         (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
         "settled",
       );
-    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+    }).pipe(Effect.provide(Layer.fresh(layerTest)));
+  it.effect.each(["active", "off"] as const)(
+    "rechecks ownership before settling a personal thread across checkouts (%s)",
+    checkPersonalSettlement,
   );
   it.effect("gates captain settlement on current receipts and reopens for human action", () =>
     Effect.gen(function* () {

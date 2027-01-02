@@ -216,12 +216,61 @@ describe("resolveAutoSettlementAt", () => {
       { pullRequests: [link, { ...persistedLink("open", at(-4000)), number: 43 }] },
       { pullRequests: [link, { ...persistedLink(null, at(-4000)), number: 43 }] },
       { pullRequests: [{ ...link, linkedAt: DateTime.formatIso(at(-1)) }] },
-      { branch: "other" },
+      { branch: "other", worktreePath: "/checkout" },
+      { branch: "other", createdBy: "agent" as const },
+      { autoSettleDisabledAt: at(-1) },
+      { settledOverride: "active" as const },
       { pinnedAt: at(-1) },
       { latestResumingMessageAt: at(-1) },
       { status: "failed" as const },
     ])
       expect(decide(patch)).toBeNull();
+    const other = {
+      ...link,
+      repository: "owner/other",
+      url: "https://example.test/owner/other/pull/42",
+      snapshot: { ...link.snapshot!, headBranch: "docs", mergedAt: DateTime.formatIso(at(-3000)) },
+      linkedAt: DateTime.formatIso(at(-5000)),
+    };
+    const cross = {
+      branch: "main",
+      pullRequests: [other, link],
+      latestRunCompletedAt: at(-750),
+      latestResumingMessageAt: at(-4000),
+    };
+    expect(decide(cross)).toEqual(at(-750));
+    const watch = {
+      startedAt: link.linkedAt,
+      headSha: null,
+      failedChecks: [],
+      passed: false,
+      passedChecks: [],
+      remarksThrough: link.linkedAt,
+      remarkIds: [],
+      conflicting: false,
+      wakes: 0,
+    };
+    for (const veto of [
+      {
+        pullRequests: [
+          other,
+          { ...link, snapshot: { ...link.snapshot!, state: "open" as const, mergedAt: null } },
+        ],
+      },
+      { pullRequests: [other, { ...link, watch }] },
+      { latestResumingMessageAt: at(-500) },
+      { status: "running" as const },
+      {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("input"),
+          kind: "user_input" as const,
+          createdAt: at(-500),
+        },
+      },
+      { pendingBackgroundTasks: [{ taskId: "pending", kind: "monitor" as const }] },
+      { tags: ["action:review"] },
+    ])
+      expect(decide({ ...cross, ...veto })).toBeNull();
     const planner = { name: "build", project: thread.projectId, captain: thread.id };
     expect(
       ThreadSettlementService.resolveAutoSettlementAt({

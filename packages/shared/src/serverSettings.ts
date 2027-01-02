@@ -465,6 +465,8 @@ export function applyServerSettingsPatch(
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
+    captainFeedback: _captainFeedback,
+    captainMonitor,
     ...patchForMerge
   } = patch;
   let codexMcpToolApprovals = current.codexMcpToolApprovals;
@@ -570,6 +572,7 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    ...(captainMonitor ? { captainMonitor } : {}),
     disabledAgentMcpServers: setAgentMcpServerOff
       ? setMembership(
           next.disabledAgentMcpServers,

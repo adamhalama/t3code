@@ -1151,7 +1151,7 @@ const make = Effect.gen(function* () {
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
         );
-        if (existing && existing.source !== "stack-dismissed") {
+        if (existing && existing.source !== "stack-dismissed" && existing.source !== "stack") {
           // The sweep skips settled threads, so a relink is how an agent refreshes a stale state.
           yield* pullRequestSync.requestSync(target);
           return { ...target, alreadyLinked: true, ...next };
@@ -1189,7 +1189,10 @@ const make = Effect.gen(function* () {
         const links = threadPullRequestsOf(thread);
         const isLinked = (target: ResolvedTarget) =>
           links.some(
-            (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
+            (link) =>
+              link.source !== "stack" &&
+              link.source !== "stack-dismissed" &&
+              threadPullRequestKeysEqual(link, target),
           );
         const fresh = targets.filter((target) => !isLinked(target));
         const alreadyLinked = targets.filter(isLinked);

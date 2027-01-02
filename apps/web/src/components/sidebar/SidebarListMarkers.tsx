@@ -1,4 +1,5 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
+import { T } from "gt-react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { type ReactNode, useLayoutEffect } from "react";
@@ -8,6 +9,7 @@ import {
   sidebarMarkerId,
   type SidebarListMarker,
 } from "../Sidebar.logic";
+import { SidebarActivityDot } from "./SidebarActivityDot";
 import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
@@ -146,23 +148,23 @@ export function SidebarSubSectionHeader(props: {
 }
 
 export function SidebarSectionHeader(props: {
-  marker: "working-header" | "managed-header" | "snoozed-header" | "settled-header";
+  marker:
+    | "working-header"
+    | "unassigned-header"
+    | "managed-header"
+    | "snoozed-header"
+    | "settled-header";
   label: string;
   /** A muted trailing count. */
   count: number;
+  /** Marks a shelf that holds an agent running right now. */
+  live?: boolean;
   className?: string;
   dragging?: boolean;
   isDropTarget?: boolean;
   toggle: { expanded: boolean; onToggle: () => void };
 }) {
-  const shelf =
-    props.marker === "working-header"
-      ? "working"
-      : props.marker === "managed-header"
-        ? "managed"
-        : props.marker === "snoozed-header"
-          ? "snoozed"
-          : "settled";
+  const shelf = props.marker.replace("-header", "");
   return (
     <SortableSidebarMarker
       marker={props.marker}
@@ -175,7 +177,17 @@ export function SidebarSectionHeader(props: {
         expanded={props.count > 0 ? props.toggle.expanded : undefined}
         tone={props.isDropTarget ? "accent" : props.dragging ? "emphasized" : "muted"}
         data-testid={props.count > 0 ? `sidebar-${shelf}-shelf-toggle` : undefined}
-        accessory={<span className="font-normal tabular-nums">{props.count}</span>}
+        accessory={
+          <span className="flex items-center gap-1.5 font-normal tabular-nums">
+            {props.live ? <SidebarActivityDot live /> : null}
+            {props.count}
+            {props.live ? (
+              <span className="sr-only">
+                <T>Includes running agents</T>
+              </span>
+            ) : null}
+          </span>
+        }
       >
         {props.label}
       </CollapsibleSectionHeader>

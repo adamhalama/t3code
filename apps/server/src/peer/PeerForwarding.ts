@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { PeerLinkError } from "@t3tools/contracts/peerLink";
 import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import * as Equal from "effect/Equal";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -201,7 +202,8 @@ const make = Effect.gen(function* () {
     let refused: (() => void) | undefined;
     // Only the authenticated top-level thread can enroll. A forwarded tool argument
     // never chooses a different captain. Save intent before sending, even if the reply is lost.
-    if (toolName === "t3_thread_launch" || toolName === "t3_thread_tag") {
+    const reviewing = toolName === "t3_thread_organize" && args.action === "review_finish";
+    if (toolName === "t3_thread_launch" || toolName === "t3_thread_tag" || reviewing) {
       const explicit = args.captain !== undefined;
       const deny = new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -219,7 +221,7 @@ const make = Effect.gen(function* () {
         !caller.lineage.workflowStep &&
         !caller.delegatedFrom &&
         !caller.settledAt;
-      if (toolName === "t3_thread_tag") {
+      if (toolName === "t3_thread_tag" || reviewing) {
         if (
           !eligible ||
           !caller ||
@@ -228,10 +230,37 @@ const make = Effect.gen(function* () {
           !scope.captainConfig.roster.some(
             (c) => c.captain === caller.id && c.project === caller.projectId,
           ) ||
-          typeof args.tag !== "string" ||
-          !args.tag.startsWith("action:")
+          (!reviewing && (typeof args.tag !== "string" || !args.tag.startsWith("action:")))
         )
           return yield* deny;
+        if (reviewing) {
+          const link = yield* links.get(environmentId).pipe(Effect.mapError(linkStorageFailure));
+          if (Option.isNone(link) || Option.isNone(settings)) return yield* deny;
+          expectedLinkedAt = DateTime.formatIso(link.value.linkedAt);
+          const { turnItems } = yield* threads
+            .getThreadRecords(caller.id, ["turnItems"], {
+              turnItemTypes: ["run_interrupt_request"],
+              turnItemRunIds: [caller.activeRunId],
+            })
+            .pipe(Effect.mapError(unavailable));
+          if (turnItems.some((item) => item.status !== "cancelled")) return yield* deny;
+          const live = yield* threads.getThreadShell(caller.id).pipe(Effect.mapError(unavailable));
+          const current = (yield* settings.value.getSettings.pipe(Effect.mapError(unavailable)))
+            .captainPilot;
+          if (
+            !live ||
+            live.activeRunId !== caller.activeRunId ||
+            live.settledAt ||
+            live.archivedAt ||
+            live.deletedAt ||
+            live.projectId !== caller.projectId ||
+            !Equal.equals(current, scope.captainConfig) ||
+            current.followUps?.some(
+              (item) => item.thread === args.threadId && item.run === args.expectedRunId,
+            )
+          )
+            return yield* deny;
+        }
       } else if (
         eligible &&
         caller &&

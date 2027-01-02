@@ -1,3 +1,8 @@
+import { auditWeek, reserveAudit, completeAudit, analyzeWeek, AuditText } from "./CaptainAudit.ts";
+import { monitorActive, unavailable, hour, pauseObservation } from "./CaptainMonitor.ts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { LinkedCaptainResult } from "@t3tools/contracts/orchestratorMcp";
+import type { ServerSettings as Settings } from "@t3tools/contracts/settings";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpThreadListResult } from "@t3tools/contracts/orchestratorMcp";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -444,7 +449,8 @@ const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(fun
   settings: ServerSettings.ServerSettingsService["Service"],
   peer: PeerMcpClient.PeerMcpClient["Service"],
 ) {
-  const pilot = (yield* settings.getSettings).captainPilot;
+  const config = yield* settings.getSettings;
+  const pilot = config.captainPilot;
   if (!pilot.mailbox || pilot.mode !== "active" || !pilot.roster.length) return;
   const policy = Captain.live(pilot, settings.captainDatabase);
   if (!policy) return;
@@ -462,11 +468,22 @@ const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(fun
           ] as const,
       ),
   );
+  const tracking = monitorActive(config) ? settings.healthMonitor?.links : undefined;
+  if (tracking)
+    for (const key of tracking.peers.keys()) {
+      if (!destinations.has(key)) {
+        tracking.peers.delete(key);
+        tracking.results.delete(key);
+      }
+    }
   yield* Effect.forEach(
-    destinations.values(),
-    ({ environment, expectedLinkedAt }) =>
+    destinations.entries(),
+    ([key, { environment, expectedLinkedAt }]) =>
       Effect.gen(function* () {
         let cursor = 0;
+        const observed: LinkedCaptainResult[] = [];
+        if (tracking && !tracking.peers.has(key))
+          tracking.peers.set(key, DateTime.toEpochMillis(yield* DateTime.now));
         while (true) {
           const reply = yield* peer
             .call({
@@ -478,6 +495,11 @@ const reconcileLinked = Effect.fn("ThreadSettlementService.reconcileLinked")(fun
               success: OrchestratorMcpThreadListResult,
             })
             .pipe(Effect.timeout("30 seconds"));
+          if (tracking) {
+            observed.push(...(reply.captainResults ?? []));
+            if (reply.nextCursor === null && reply.captainResults !== undefined)
+              tracking.observe(key, observed, DateTime.toEpochMillis(yield* DateTime.now));
+          }
           if (!reply.captainResults?.length && !reply.captainWorkers?.length) return;
           const current = (yield* settings.getSettings).captainPilot;
           if (!current.mailbox || current.mode !== "active") return;
@@ -564,9 +586,50 @@ export const make = Effect.gen(function* () {
       settings.captainPilot.mailbox &&
       projections.getCaptainResults
     ) {
+      const pilot = settings.captainPilot;
+      if (
+        threadId === undefined &&
+        pilot.automatic &&
+        pilot.roster.length &&
+        projections.getRecoverableWorkers
+      ) {
+        for (const recovery of yield* projections.getRecoverableWorkers()) {
+          if (
+            !pilot.roster.some(
+              (row) => row.captain === recovery.captain && row.project === recovery.project,
+            ) ||
+            pilot.roster.some((row) => representsCaptain(row, recovery.worker)) ||
+            pilot.followUps?.some(
+              (item) => item.thread === recovery.worker && item.run === recovery.run,
+            )
+          )
+            continue;
+          yield* orchestrator
+            .dispatch({
+              type: "thread.tag.set",
+              threadId: recovery.worker,
+              tag: "captain:return",
+              tagged: true,
+              commandId: CommandId.make("server:recover-worker:" + (yield* random.uuidV4())),
+            })
+            .pipe(
+              Effect.provideService(Captain.WriteSnapshot, { pilot, recovery }),
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  // A startup sample may already have counted this worker as unassigned.
+                  if (result.storedEvents.length && lastHour !== undefined) lastHour = -1;
+                }),
+              ),
+              Effect.catch(() => Effect.logDebug("Worker ownership recovery deferred.")),
+            );
+        }
+      }
       const results = yield* projections.getCaptainResults(threadId);
       if (results.length) {
-        const policy = Captain.live(settings.captainPilot, settingsService.captainDatabase);
+        const policy = Captain.live(
+          (yield* settingsService.getSettings).captainPilot,
+          settingsService.captainDatabase,
+        );
         if (policy)
           deliverWorkerResults(policy, results, DateTime.toEpochMillis(yield* DateTime.now) / 1000);
       }
@@ -1425,9 +1488,130 @@ export const make = Effect.gen(function* () {
       );
     }
   });
+  const monitor = settingsService.healthMonitor;
+  let lastHour: number | undefined;
+  let lastProject: string | undefined;
+  let lastAutomatic: boolean | undefined;
+  const reviewWeek = Effect.fn("Captain.audit")(function* (
+    settings: Settings,
+    now: number,
+    health: NonNullable<Settings["captainHealth"]>,
+  ) {
+    const target = settings.captainMonitor?.auditProject;
+    if (!monitor || !target || auditWeek(now).start < health.since) return false;
+    const store = yield* monitor.location;
+    const reservation = reserveAudit(store, health, now);
+    if (reservation.state !== "run") return reservation.state === "failed";
+    const { key, evidence } = reservation;
+    const threadId = ThreadId.make("captain-audit:" + key);
+    const project = (yield* projectStore.listShells()).find(
+      (p) => p.id === target && !p.archivedAt,
+    );
+    if (!project) return true;
+    const generated = yield* analyzeWeek(evidence).pipe(Effect.option);
+    const fresh = yield* settingsService.getSettings;
+    if (!monitorActive(fresh) || fresh.captainMonitor?.auditProject !== target) return true;
+    const body = Option.getOrElse(
+      generated,
+      () =>
+        "The AI review was unavailable. Check Captain health in the sidebar for the latest findings.",
+    );
+    const summary = [
+      "## Captain health · " + key,
+      health.results
+        ? health.archived + " of " + health.results + " results acknowledged."
+        : "No results observed in this period.",
+      health.planners +
+        " planners · " +
+        health.workers +
+        " workers · " +
+        health.notices +
+        " reminder attempts · " +
+        health.feedback +
+        " placement reports",
+      body,
+      "Based on " + evidence.samples + " checks over up to seven days. No automatic changes.",
+    ].join("\n\n");
+    yield* orchestrator
+      .dispatch({
+        type: "thread.create",
+        createdBy: "system",
+        creationSource: "server",
+        threadId,
+        commandId: CommandId.make(threadId),
+        projectId: project.id,
+        title: "Captain health · " + key,
+        titleRenamed: true,
+        modelSelection: project.defaultModelSelection ??
+          fresh.defaultModelSelection ?? {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.3-astra",
+          },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      })
+      .pipe(Effect.provideService(AuditText, summary));
+    completeAudit(store, key, Option.isSome(generated), now);
+    return Option.isNone(generated);
+  });
+  const checkHealth = Effect.gen(function* () {
+    if (!monitor) return;
+    const settings = yield* settingsService.getSettings;
+    if (!monitorActive(settings)) {
+      if (lastHour !== undefined) {
+        const store = yield* monitor.location;
+        pauseObservation(store.path, store.env);
+        monitor.links.clear();
+        lastHour = undefined;
+        yield* monitor.publish(settings, undefined);
+      }
+      return;
+    }
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const slot = Math.floor(now / hour);
+    const target = settings.captainMonitor?.auditProject;
+    if (
+      lastHour === slot &&
+      lastProject === target &&
+      lastAutomatic === settings.captainPilot.automatic
+    )
+      return;
+    lastAutomatic = settings.captainPilot.automatic;
+    lastHour = slot;
+    lastProject = target;
+    const sample = yield* monitor.collect(now, settings).pipe(
+      Effect.catchCauseIf(
+        (c) => !Cause.hasInterruptsOnly(c),
+        () => Effect.succeed(unavailable(now)),
+      ),
+    );
+    const auditFailed = sample.issues.some((i) => i.kind === "unavailable")
+      ? !!settings.captainHealth?.auditFailed ||
+        (!!target && auditWeek(now).start > (settings.captainHealth?.checkedAt ?? now))
+      : yield* reviewWeek(settings, now, sample).pipe(
+          Effect.catchCauseIf(
+            (c) => !Cause.hasInterruptsOnly(c),
+            () => Effect.succeed(true),
+          ),
+        );
+    yield* monitor.publish(settings, { ...sample, auditFailed });
+  });
   const start: ThreadSettlementServiceV2["Service"]["start"] = Effect.fn(
     "ThreadSettlementServiceV2.start",
   )(function* () {
+    if (monitor)
+      yield* forkParked(
+        checkHealth.pipe(
+          Effect.catchCauseIf(
+            (c) => !Cause.hasInterruptsOnly(c),
+            () => Effect.logWarning("Captain health check unavailable."),
+          ),
+          Effect.repeat(Schedule.spaced("1 minute")),
+          Effect.asVoid,
+        ),
+      );
     if (Option.isSome(peer) && Option.isSome(links) && links.value.disabled === undefined)
       yield* forkParked(
         reconcileLinked(settingsService, peer.value).pipe(

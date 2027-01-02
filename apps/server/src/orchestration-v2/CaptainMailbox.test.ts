@@ -270,7 +270,7 @@ describe("Captain pilot", () => {
       request: "worker:3:job:done",
       digest: "done",
       claim: 1,
-      text: "verified",
+      text: "finished: verified research",
     });
     expect(f.call(atlas, { action: "pull" }, 65)).toMatchObject([{ card: { reply: "73" } }]);
     deliverWorkerResults(p, [result, { ...result, run: "later" }], 66);
@@ -366,6 +366,28 @@ describe("Captain pilot", () => {
     Captain.releasable(p, job, [run]);
     expect(() => Captain.releasable(p, job, [{ ...run, id: RunId.make("different") }])).toThrow();
   });
+  it("ignores PR failures from earlier peer versions while tracking worker closure", () => {
+    using f = fixture();
+    Captain.reserveLinkedLaunch(f.policy, "peer", "ticket", "src", "pair");
+    const remote = { environment: "peer", ticket: "ticket", pairedAt: "pair" };
+    const row = {
+      captain: "src",
+      worker: "job",
+      remote,
+      closed: 0 as const,
+      failed: ["github.com/example/app#2"],
+    };
+    deliverWorkerResults(f.policy, [row], 1);
+    expect(f.call(source, { action: "pull" }, 2)).toEqual([]);
+    deliverWorkerResults(f.policy, [{ ...row, closed: 1 }], 3);
+    expect(
+      Captain.transaction(
+        f.policy,
+        (db) => db.prepare("SELECT ticket FROM linked_closed").get()?.ticket,
+      ),
+    ).toBe("ticket");
+  });
+
   it("reconciles one result per worker run, across restart and without peer access", () => {
     using f = fixture();
     const result = { captain: "src", worker: "other-project", run: "run:1", status: "completed" };
@@ -384,10 +406,14 @@ describe("Captain pilot", () => {
       request: "worker:13:other-project:run:1",
       digest: "run:1",
       claim: 1,
-      text: "checked output",
+      text: "held: open PR",
     };
     expect(() => f.call(atlas, ack, 63)).toThrow();
     expect(() => f.call(source, { ...ack, digest: "run:2" }, 63)).toThrow();
+    expect(() => f.call(source, { ...ack, text: "checked output" }, 63)).toThrow(/review_finish/);
+    expect(f.call(source, { action: "pull" }, 63)).toMatchObject([
+      { claim: 1, card: { next: expect.stringContaining("review_finish") } },
+    ]);
     expect(f.call(source, ack, 63)).toEqual({ recorded: true });
     deliverWorkerResults(f.policy, [result, { ...result, run: "run:2", status: "failed" }], 64);
     expect(f.call(source, { action: "pull" }, 65)).toMatchObject([
@@ -432,7 +458,13 @@ describe("Captain pilot", () => {
     expect(
       f.call(
         source,
-        { action: "ack", request, claim: 1, digest: "done", text: "checked remote result" },
+        {
+          action: "ack",
+          request,
+          claim: 1,
+          digest: "done",
+          text: "needs_user: requested approval",
+        },
         4,
       ),
     ).toEqual({ recorded: true });

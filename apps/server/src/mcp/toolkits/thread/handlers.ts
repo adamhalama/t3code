@@ -1,4 +1,5 @@
 import { activeBinding, handOffCaptain, isCaptainTag } from "@t3tools/contracts/threadTags";
+import { TerminalManager } from "../../../terminal/Manager.ts";
 import * as Equal from "effect/Equal";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Clock from "effect/Clock";
@@ -705,6 +706,57 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: "Managed work needs operator review or verified release.",
         });
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+      if (input.action === "review_finish") {
+        const { thread } = projection;
+        const pilot = scope.captainConfig;
+        const at = input.expectedUpdatedAt && DateTime.make(input.expectedUpdatedAt);
+        if (!input.threadId || !input.expectedRunId || !at || Option.isNone(at) || !input.reason)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Read the worker first. Supply threadId, expectedRunId, expectedUpdatedAt and a short review reason.",
+          });
+        const deny = new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a current owning planner can finish this reviewed worker.",
+        });
+        if (
+          pilot?.mode !== "active" ||
+          !pilot.mailbox ||
+          scope.thread?.subagent ||
+          thread.createdBy !== "agent" ||
+          thread.archivedAt ||
+          thread.settledAt ||
+          !Equal.equals(thread.updatedAt, at.value)
+        )
+          return yield* deny;
+        const actor = thread.linkedCaptain
+          ? scope.client && !scope.thread && Captain.ownsLinked(thread, scope.client)
+            ? { linked: scope.client }
+            : undefined
+          : caller?.activeRunId &&
+              !scope.client &&
+              thread.captainId &&
+              caller.id !== thread.id &&
+              activeBinding(pilot, thread)?.captain === caller.id
+            ? { local: { threadId: caller.id, runId: caller.activeRunId } }
+            : undefined;
+        if (!actor) return yield* deny;
+        const terminals = yield* TerminalManager;
+        const result = yield* threads
+          .dispatch({ ...common, type: "thread.settle", expectedLatestRunId: input.expectedRunId })
+          .pipe(
+            Effect.provideService(Captain.ReviewFinish, {
+              ...actor,
+              worker: thread.id,
+              terminalBusy: terminals.hasActiveSubprocess({ threadId: thread.id }),
+              updatedAt: at.value,
+              reason: input.reason,
+            }),
+            Effect.mapError(dispatchFailure),
+          );
+        return { sequence: result.sequence };
+      }
       const byOwnAgent = caller?.id === projection.thread.id;
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads

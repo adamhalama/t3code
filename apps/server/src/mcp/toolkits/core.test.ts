@@ -27,6 +27,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
@@ -57,6 +58,7 @@ import {
 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import { ReviewFinish } from "../../orchestration-v2/CaptainPolicy.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -597,6 +599,74 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
       ),
     ),
   ),
+);
+
+it.effect("requires a reason and passes the live owner to reviewed settlement", () =>
+  Effect.gen(function* () {
+    const planner = McpToolAccessTestkit.liveThreadShell(threadId);
+    const worker = {
+      ...McpToolAccessTestkit.liveThreadShell(fullAccessThreadId, { activeRunId: null }),
+      createdBy: "agent" as const,
+      captainId: threadId,
+      tags: ["owner:planner"],
+    };
+    const pilot = {
+      ...PILOT_OFF,
+      mode: "active" as const,
+      mailbox: true,
+      roster: [{ name: "planner", captain: threadId, project: planner.projectId }],
+    };
+    const seen: unknown[] = [];
+    yield* Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (action: string, reason?: string) =>
+        server
+          .callTool({
+            name: "t3_thread_organize",
+            arguments: {
+              threadId: worker.id,
+              action,
+              expectedRunId: "done",
+              expectedUpdatedAt: DateTime.formatIso(worker.updatedAt),
+              ...(reason ? { reason } : {}),
+            },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              ...scope,
+              captainConfig: pilot,
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      expect(declaredFailure(yield* call("settle"))).toMatchObject({ code: "capability_denied" });
+      expect(declaredFailure(yield* call("review_finish"))).toMatchObject({
+        code: "invalid_request",
+      });
+      expect(seen).toEqual([]);
+      expect((yield* call("review_finish", "Verified deliverable")).isError).not.toBe(true);
+      expect(seen).toMatchObject([
+        {
+          worker: worker.id,
+          local: { threadId, runId: planner.activeRunId },
+          reason: "Verified deliverable",
+        },
+      ]);
+    }).pipe(
+      Effect.provide(
+        layerThreadServer({
+          captainPilot: pilot,
+          seedThreads: [planner, worker],
+          wrapThreads: () => ({
+            dispatch: () =>
+              Effect.gen(function* () {
+                seen.push(yield* ReviewFinish);
+                return { sequence: 1, storedEvents: [] };
+              }),
+          }),
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {

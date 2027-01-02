@@ -14,7 +14,7 @@ type RowPosition = {
 // Starting, finishing, or handing a thread between Working/Agent-managed and the top list can
 // carry a row across the whole sidebar, so it fades out at its old place and in at its new one.
 const crossesShelfBoundary = (section: string | undefined) =>
-  section === "working" || section === "managed";
+  section === "working" || section === "managed" || section === "unassigned";
 const crossesWorking = (from: RowPosition, to: RowPosition) =>
   from.section !== to.section &&
   (crossesShelfBoundary(from.section) || crossesShelfBoundary(to.section));

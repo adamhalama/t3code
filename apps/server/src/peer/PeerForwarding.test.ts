@@ -885,10 +885,15 @@ it.effect("counts only possible linked workers across refused launches and lost 
       yield* a.settings.updateSettings({ captainPilot: pilot });
       yield* b.settings.updateSettings({ captainPilot: pilot });
       const policy = Captain.live(pilot, database)!;
+      const organized: unknown[] = [];
       const tickets = new Set<string>();
       const call = a.peers.call;
       using _peer = vi.spyOn(a.peers, "call").mockImplementation((input) => {
         if (input.tool === "t3_environment_read") return Effect.succeed({ linkedCaptains: true });
+        if (input.tool === "t3_thread_organize") {
+          organized.push(input);
+          return Effect.succeed({ sequence: 2 });
+        }
         tickets.add(String(input.arguments.clientRequestId));
         if (input.arguments.title === "offline")
           return Effect.fail(PeerMcpClient.transportFailure.unreachable("Offline."));
@@ -898,6 +903,29 @@ it.effect("counts only possible linked workers across refused launches and lost 
           return Effect.fail(PeerMcpClient.transportFailure.replyLost);
         return call(input);
       });
+      const review = {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        action: "review_finish",
+        expectedRunId: boxRun,
+        expectedUpdatedAt: "2026-12-01T00:00:00.000Z",
+        reason: "Checked all results.",
+      };
+      const current = (yield* a.settings.getSettings).captainPilot;
+      const finish = () =>
+        a.call(captain, "t3_thread_organize", review, undefined, database, current);
+      expect((yield* finish()).isError).not.toBe(true);
+      expect(organized).toMatchObject([
+        {
+          expectedLinkedAt: expect.any(String),
+          sender: { threadId: captain, environmentId: laptop.environmentId },
+          arguments: { expectedRunId: boxRun, reason: review.reason },
+        },
+      ]);
+      yield* a.settings.updateSettings({ captainPilot: { ...pilot, mailbox: false } });
+      expect(failureOf(yield* finish())).toMatchObject({ code: "capability_denied" });
+      expect(organized).toHaveLength(1);
+      yield* a.settings.updateSettings({ captainPilot: pilot });
       const launch = (title: string) =>
         a.call(
           captain,
@@ -1106,6 +1134,18 @@ it.effect("runs any tool that takes a linked environment there", () =>
         threadId: boxThread,
       });
       expect(there.structuredContent).toMatchObject({ threadId: boxThread, runtimeMode: "auto" });
+      const review = {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        action: "review_finish",
+        expectedRunId: boxRun,
+        expectedUpdatedAt: "2026-12-01T00:00:00.000Z",
+        reason: "Checked all results.",
+      };
+      expect(
+        failureOf(yield* a.call("thread:laptop-full", "t3_thread_organize", review)),
+      ).toMatchObject({ code: "capability_denied" });
+      expect((yield* Ref.get(seen)).stops).toEqual([]);
       const archived = yield* a.call("thread:laptop-full", "t3_thread_organize", {
         environmentId: box.environmentId,
         threadId: boxThread,

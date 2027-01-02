@@ -131,6 +131,19 @@ export function leaveNote(
   });
 }
 
+// Existing conversations may have cached the tool schema. Use the existing
+// review text so they can record an outcome without restarting the planner.
+const checkWorker =
+  "Read the worker with t3_thread_read. Use environmentId when supplied for worker tools. " +
+  "If settled, snoozed, archived or latestRunId differs from card.run, leave the worker untouched. Ack here with request, claim, digest and 'held: ' plus the reason. " +
+  "Otherwise, for a required user decision add an action tag via t3_thread_tag before ack. ";
+
+export const workerReviewSteps =
+  checkWorker +
+  "Only for verified, saved, eligible work with no pending decision, use t3_thread_organize review_finish with expectedRunId = card.run, expectedUpdatedAt = thread.updatedAt and reason. " +
+  "Keep uncertain, PR, branch or structured work on its normal path. " +
+  "Ack here with request, claim, digest and a reason prefixed 'finished: ' after settlement, 'needs_user: ' after flagging or 'held: ' otherwise. Ack alone never settles work.";
+
 export function mail(
   p: Policy,
   env: string,
@@ -223,11 +236,16 @@ export function mail(
     }
     if (action === "ack" && key.startsWith("worker:")) {
       const row = db
-        .prepare("SELECT run FROM worker_result WHERE id=? AND recipient=?")
+        .prepare("SELECT run,status FROM worker_result WHERE id=? AND recipient=?")
         .get(key, who);
-      check(row && digest === row.run && text?.trim(), "wrong worker receipt or missing review.");
+      check(
+        row && digest === row.run && text && text.trim(),
+        "wrong worker receipt or missing review.",
+      );
       if (db.prepare("SELECT 1 FROM mail WHERE id=? AND state='archived'").get("result/" + key))
         return ok;
+      if (row.status === "completed")
+        check(/^(finished|needs_user|held):\s*\S/i.test(text), workerReviewSteps);
       consume("result/" + key);
       event("confirmed", key, text);
       return ok;
@@ -350,7 +368,7 @@ export function mail(
         const card = String(m.id).startsWith("result/")
           ? db
               .prepare(
-                "SELECT id AS request,worker,run,status,run AS digest,'Read worker and check this run. Use t3_thread_tag for any human action, then ack with request, claim, digest and review text.' AS next FROM worker_result WHERE id=? AND recipient=?",
+                "SELECT id AS request,worker,run,status,run AS digest FROM worker_result WHERE id=? AND recipient=?",
               )
               .get(id, m.recipient!)
           : String(m.id).startsWith("offer/")
@@ -371,11 +389,15 @@ export function mail(
         return {
           ...(card
             ? {
-                card: remote
+                card: String(m.id).startsWith("result/")
                   ? {
                       ...card,
                       ...remote,
-                      next: "Use environmentId with t3_thread_read for this run and t3_thread_tag for human actions, then ack here.",
+                      next:
+                        card.status === "completed"
+                          ? workerReviewSteps
+                          : checkWorker +
+                            "Leave unfinished work open. Ack here with request, claim, digest and review text.",
                     }
                   : card,
               }
@@ -586,11 +608,12 @@ export function mail(
   });
 }
 
+type LinkedWorker = { worker: string; captain: string; closed: 0 | 1 };
 // A notification identifies a committed run. It is not evidence or a settlement receipt.
 export type WorkerResult = { worker: string; captain: string; run: string; status: string };
 export function deliverWorkerResults(
   p: Policy,
-  results: readonly ((WorkerResult | { worker: string; captain: string; closed: 0 | 1 }) & {
+  results: readonly ((WorkerResult | LinkedWorker) & {
     remote?: { environment: string; ticket: string; pairedAt: string };
   })[],
   now: number,
@@ -623,11 +646,10 @@ export function deliverWorkerResults(
               environment,
               ticket,
             );
-          continue;
         }
         worker = "linked:" + environment.length + ":" + environment + ":" + worker;
       }
-      if (!("run" in result)) continue;
+      if ("closed" in result) continue;
       const key = "worker:" + worker.length + ":" + worker + ":" + result.run;
       if (!insert.run(key, row.name, worker, result.run, result.status).changes) continue;
       if (result.remote)
